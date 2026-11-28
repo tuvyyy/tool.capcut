@@ -11,7 +11,7 @@ from app.ui.common import (RowsModel, button, cancellation_label, choices, date_
                            row, status, task_status, time_text)
 from app.ui.offers import edit_offer
 from app.ui.payments import prepare_stripe_test
-from app.ui.subscriptions import review_renewal, subscription_actions
+from app.ui.subscriptions import read_live_subscription, review_renewal, subscription_actions
 
 
 STATISTICS = OrderedDict([
@@ -149,6 +149,11 @@ class Drawer(QScrollArea):
         layout.addWidget(label(f'#{account.id} · {status(account.state)} · {account.platform}', 'muted', True))
         if item.inspection:
             read = item.inspection
+            layout.addWidget(label(
+                f'Subscription {read.subscription_state} · {read.subscription_read_status}'
+                f' · Checkout {read.checkout_read_status}', 'muted', True))
+            if read.checkout_reason:
+                layout.addWidget(label(read.checkout_reason, 'warning', True))
             observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
             read_prices = ' / '.join(quote_money(price, read.currency) for price in
                                      (read.original_price, observed_price, read.renewal_price))
@@ -209,6 +214,8 @@ class Drawer(QScrollArea):
             controls.addWidget(edit)
         layout.addLayout(controls)
         if not account.demo and not account.archived:
+            layout.addWidget(button('Đọc subscription', lambda: window.run(
+                lambda: read_live_subscription(window, account))))
             actions = row()
             actions.addWidget(button('Mở CapCut', lambda: window.run(lambda: window.open_offer_browser(account))))
             actions.addWidget(button('Thử kết nối', lambda: window.run(lambda: window.probe_connection(account))))

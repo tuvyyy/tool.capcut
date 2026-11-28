@@ -310,7 +310,8 @@ def _wait_cancellable(page, expression, timeout_ms, checkpoint=None, polling_ms=
     raise TimeoutError(f"Timed out after {timeout_ms}ms")
 
 
-def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, checkpoint=None, read_uid=False):
+def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, checkpoint=None,
+                           read_uid=False, inspect_checkout=False, expected_uid=''):
     """Read authenticated CapCut web account UI (identity, membership, in-app pricing) strictly read-only."""
     allowed_origin = origin(url)
     if checkpoint:
@@ -451,15 +452,25 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     plan_label = None
     tier = menu_tier
     plans = (modal_data or {}).get("plans") or []
-    current_plan = next(
-        (plan for plan in plans if (plan.get("action_text") or "").casefold() in {"current plan", "g?i hi?n t?i"}),
-        None,
-    )
+    current_plans = [plan for plan in plans
+                     if (plan.get("action_text") or "").casefold() in {"current plan", "gói hiện tại"}]
+    current_plan = current_plans[0] if len(current_plans) == 1 else None
     if current_plan and current_plan.get("title"):
         plan_label = current_plan["title"]
         tier = LABELS.get(plan_label.casefold())
     elif menu_tier == "FREE":
         plan_label = "Free"
+
+    # A Free menu badge alone does not establish subscription absence. Require
+    # the account's explicit Current plan card in this Web management surface.
+    subscription = {
+        "state": "UNKNOWN", "read_status": "PARTIAL",
+        "source": "CapCut Web current plan",
+    }
+    if current_plan and tier in LABELS.values():
+        subscription["state"] = "NONE_ACTIVE" if tier == "FREE" else "ACTIVE"
+        subscription["read_status"] = "PASS" if tier == "FREE" else "PARTIAL"
+    details["subscription"] = subscription
 
     if tier:
         steps["MEMBERSHIP_READ"] = "OK"
@@ -509,14 +520,29 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     # cards are excluded from this observation.
     current_details = page.locator('.subscriptionModal-wrapper .subscription-details')
     if current_details.count() == 1 and current_details.is_visible():
-        details['subscription'] = read_subscription_dom(current_details)
+        details['subscription'].update(read_subscription_dom(current_details))
 
-    if read_uid:
-        uid = read_capcut_account_uid(page, min(timeout_ms, 8_000), checkpoint=checkpoint)
+    if read_uid or inspect_checkout:
+        # Keep the modal intact while establishing the UID before checkout entry.
+        uid_page = page.context.new_page() if inspect_checkout else page
+        try:
+            uid = read_capcut_account_uid(uid_page, min(timeout_ms, 8_000), checkpoint=checkpoint)
+        finally:
+            if uid_page != page:
+                uid_page.close()
         if uid:
             details["account_uid"] = uid
+    if inspect_checkout:
+        uid = details.get("account_uid")
+        trusted = bool(uid) and ((expected_uid and uid == expected_uid) or
+                                (not expected_uid and match_type == "EXACT"))
+        if trusted:
+            details["checkout"] = read_capcut_checkout(page, timeout_ms, checkpoint=checkpoint)
+        else:
+            details["checkout"] = {"status": "NOT_RUN", "scope": "UNKNOWN",
+                                   "reason": "IDENTITY_NOT_VERIFIED_FOR_CHECKOUT"}
 
-    overall = "OK" if tier and price_status == "READ" else "PARTIAL"
+    overall = "OK" if tier and price_status == "READ" and not inspect_checkout else "PARTIAL"
     return result(
         overall,
         authenticated=True,
@@ -529,6 +555,60 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         steps=steps,
         **details,
     )
+
+
+CHECKOUT_GUARD = """() => {
+    const text = document.body?.innerText || '';
+    const security = /we've noticed some unusual activity in your account/i.test(text) &&
+        /you can't proceed for the moment/i.test(text);
+    const captcha = [...document.querySelectorAll(
+        'iframe[src*="captcha"], [class*="captcha-verify"], [class*="secsdk-captcha"]'
+    )].some(e => e.checkVisibility());
+    const login = [...document.querySelectorAll('[role="dialog"]')].some(
+        e => e.checkVisibility() && /^(sign in|log in|đăng nhập)$/im.test(e.innerText || '')
+    );
+    return {security, captcha, login};
+}"""
+
+
+def read_capcut_checkout(page, timeout_ms, checkpoint=None):
+    """Open the observed Pro Upgrade entry. Never activate a payment control."""
+    def guarded_result(signals):
+        if signals["security"]:
+            return {"status": "ACCESS_DENIED", "scope": "UNKNOWN",
+                    "reason": "CAPCUT_ACCOUNT_SECURITY_RESTRICTION"}
+        if signals["captcha"]:
+            return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "CAPTCHA"}
+        if signals["login"]:
+            return {"status": "NEEDS_LOGIN", "scope": "UNKNOWN", "reason": "CHECKOUT_SIGN_IN"}
+        return None
+
+    if checkpoint:
+        checkpoint()
+    blocked = guarded_result(page.evaluate(CHECKOUT_GUARD))
+    if blocked:
+        return blocked
+    # Select exactly the currently observed Pro product's Upgrade entry.
+    sections = page.locator('.subscriptionModal-wrapper section.subscriptionProductSection')
+    product = sections.filter(has=page.locator('.subscriptionProductSection-title',
+                                              has_text=re.compile(r'^Pro$')))
+    entry = product.get_by_role('button', name='Upgrade', exact=True)
+    if entry.count() != 1 or not entry.is_visible():
+        return {"status": "NOT_VISIBLE", "scope": "UNKNOWN", "reason": "UPGRADE_ENTRY_NOT_VISIBLE"}
+    try:
+        entry.click(timeout=min(timeout_ms, 5_000))
+        signals = _wait_cancellable(
+            page, f"() => {{ const s = ({CHECKOUT_GUARD})(); return "
+            "(s.security || s.captcha || s.login) ? s : false; }",
+            min(timeout_ms, 5_000), checkpoint=checkpoint,
+        )
+    except TimeoutError:
+        signals = page.evaluate(CHECKOUT_GUARD)
+    except Error:
+        return {"status": "FAILED", "scope": "UNKNOWN", "reason": "CHECKOUT_DOM_READ_FAILED"}
+    blocked = guarded_result(signals)
+    return blocked or {"status": "PARTIAL", "scope": "UNKNOWN",
+                       "reason": "FINAL_CHECKOUT_SOURCE_NOT_VERIFIED"}
 
 
 def read_account(page, url, selectors, expected_identity, timeout_ms):

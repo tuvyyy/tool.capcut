@@ -249,6 +249,64 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         with self.assertRaises(VerificationRequired):
             map_checker_output(account, raw)
 
+    def test_free_subscription_and_checkout_restriction_are_independent(self):
+        account = SimpleNamespace(email='a@example.org', capcut_uid='uid1234')
+        inspection = map_checker_output(account, {
+            'status': 'PARTIAL', 'authenticated': True, 'identity': account.email,
+            'identity_match_type': 'EXACT', 'account_uid': 'uid1234', 'tier': 'FREE', 'plan_label': 'Free',
+            'subscription': {'state': 'NONE_ACTIVE', 'read_status': 'PASS', 'source': 'CapCut Web current plan'},
+            'checkout': {'status': 'ACCESS_DENIED', 'scope': 'UNKNOWN',
+                         'reason': 'CAPCUT_ACCOUNT_SECURITY_RESTRICTION'},
+        })
+        self.assertEqual((inspection.subscription_state, inspection.subscription_read_status), ('NONE_ACTIVE', 'PASS'))
+        self.assertEqual(inspection.checkout_read_status, 'ACCESS_DENIED')
+        self.assertEqual(inspection.price_scope, 'UNKNOWN')
+        self.assertIsNone(inspection.renewal_on)
+        self.assertEqual(inspection.renewal_status, 'UNKNOWN')
+
+    def test_checkout_security_message_stops_entry_or_is_detected_after_entry(self):
+        from tools.background_account_checker import read_capcut_checkout
+        message = "We've noticed some unusual activity in your account. To protect security, you can't proceed for the moment."
+        html = '''<div class="subscriptionModal-wrapper"><section class="subscriptionProductSection">
+            <h2 class="subscriptionProductSection-title">Pro</h2>
+            <button onclick="document.body.dataset.clicked='yes'">Upgrade</button>
+            </section></div>'''
+        with sync_playwright() as p:
+            with p.chromium.launch(headless=True) as browser:
+                page = browser.new_page()
+                page.set_content(html + '<div>' + message + '</div>')
+                self.assertEqual(read_capcut_checkout(page, 1000)['status'], 'ACCESS_DENIED')
+                self.assertIsNone(page.locator('body').get_attribute('data-clicked'))
+                page.set_content(html)
+                page.locator('button').evaluate('(el, text) => el.onclick = () => document.body.append(text)', message)
+                result = read_capcut_checkout(page, 1000)
+                self.assertEqual(result['status'], 'ACCESS_DENIED')
+                self.assertEqual(result['scope'], 'UNKNOWN')
+
+    def test_current_plan_scope_distinguishes_free_paid_and_missing(self):
+        from tools.background_account_checker import read_capcut_account_ui, empty_steps
+        with sync_playwright() as p:
+            with p.chromium.launch(headless=True) as browser:
+                for label, action, state, read_status in [
+                    ('Free', 'Current plan', 'NONE_ACTIVE', 'PASS'),
+                    ('Pro', 'Current plan', 'ACTIVE', 'PARTIAL'),
+                    ('Pro', 'Upgrade', 'UNKNOWN', 'PARTIAL'),
+                ]:
+                    with self.subTest(label=label, action=action):
+                        page = browser.new_page()
+                        html = f'''<button class="user-avatar">Account</button>
+                          <div class="detail-item email">a@example.org</div>
+                          <button class="credit-section">Plans</button><div class="subscriptionModal-wrapper">
+                          <section class="subscriptionProductSection">
+                          <h2 class="subscriptionProductSection-title">{label}</h2>
+                          <div class="subscriptionProductSection-actionText">{action}</div></section></div>'''
+                        page.route('http://127.0.0.1:12345/**', lambda route: route.fulfill(
+                            body=html, content_type='text/html'))
+                        raw = read_capcut_account_ui(page, 'http://127.0.0.1:12345/account',
+                                                     'a@example.org', 1000, empty_steps())
+                        self.assertEqual((raw['subscription']['state'], raw['subscription']['read_status']), (state, read_status))
+                        page.close()
+
     def test_failed_latest_read_hides_old_result_preserves_history(self):
         self.workspace = Workspace(self.db, False)
         self.workspace.add_accounts([('live@example.org', '')])
@@ -280,7 +338,7 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         migrate_schema(path)
         with connection(path, True) as db:
             integrity(db)
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
             self.assertEqual(db.execute('SELECT id,email,capcut_uid FROM accounts').fetchone(), (7,'old@example.test','uid1234'))
             self.assertEqual(db.execute('SELECT id,amount,receipt_id FROM payments').fetchone(), (9,22000,None))
             self.assertTrue(set(V8_INSPECTION_COLUMNS).issubset({r[1] for r in db.execute('PRAGMA table_info(account_inspections)')}))

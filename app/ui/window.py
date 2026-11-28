@@ -222,7 +222,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.table_stack, 1)
         execution = row(7)
         self.kind = choices([(None, 'Chọn tác vụ'), ('CHECK_ACCOUNT', 'Kiểm tra dữ liệu'),
-                             ('CHECK_OFFER', 'Kiểm tra hàng loạt')], 'CHECK_OFFER' if not self.demo else None)
+                             ('CHECK_OFFER', 'Kiểm tra hàng loạt'),
+                             ('CHECK_CHECKOUT', 'Đọc checkout Live (một tài khoản)')],
+                            'CHECK_OFFER' if not self.demo else None)
         self.kind.currentIndexChanged.connect(self.update_execution)
         self.kind.setToolTip('Chạy cho dòng đã chọn hoặc các dòng đang hiển thị.')
         execution.addWidget(self.kind)

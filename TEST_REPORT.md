@@ -1,5 +1,34 @@
 # Kết quả kiểm thử AccRe
 
+## Subscription và checkout Live sau baseline f19f57e
+
+Build qua build.bat chạy 86 ca trong 80,611 giây, 85 PASS và một skip Edge native theo cấu hình. Bộ kiểm thử nghiệp vụ subscription/checkout có 17 ca và chạy lại đạt sau chỉnh hợp đồng dữ liệu. Các ca mới kiểm tra Free Current plan, Pro còn thiếu thông tin, card nâng cấp, thông báo hạn chế trước/sau Upgrade và ánh xạ kết quả một phần.
+
+| Kiểm chứng | Kết quả |
+|---|---|
+| CapCut Live, một phiên chính chủ | PASS cho Free Current plan, NONE_ACTIVE trong phạm vi Web. Email MASKED_EMAIL và UID khớp liên kết trước |
+| Worker + tự lưu SQLite với nguồn CapCut thật | PASS trên bản sao SQLite tách biệt, một tác vụ SUCCESS, dữ liệu NONE_ACTIVE/PASS được lưu tự động |
+| Worker trên database chính | NOT_RUN do Dừng khẩn cấp đang bật. Cờ này giữ nguyên |
+| Checkout Live | FAILED khi mở Upgrade của Pro. CapCut hiển thị hạn chế hoạt động bất thường trên tài khoản. Chưa vào được nguồn checkout cuối |
+| Guard checkout đã tích hợp | PASS trên DOM fixture theo thông báo thực tế. Chưa chạy lại Live sau khi nguồn chặn lần thử ban đầu |
+| Báo giá CHECKOUT_FINAL, tổng tiền cuối, thuế/phụ phí và phương thức thanh toán | NOT_RUN. Giá đã đọc tiếp tục mang phạm vi MODAL_DISPLAY |
+| Ngày hiệu lực, ngày gia hạn, tự gia hạn, nền tảng mua của gói trả phí | NOT_RUN vì tài khoản thử đang Free. Trường chưa có nguồn giữ UNKNOWN |
+| Cancellation và Payment Live | NOT_RUN vì chưa có subscription trả phí, hành động hủy được phê duyệt, giao dịch hoặc nguồn biên nhận CapCut để đối soát |
+| Migration v8 → v9 | PASS trên bản sao cả Live và Simulation. Toàn bộ giá trị các cột gốc được giữ nguyên |
+| EXE chính thức | PASS cả smoke-test và browser-smoke trên chính dist/AccRe-CapCut-Manager-V4.3.exe đã thay thế |
+
+EXE cũ được sao lưu tại data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-011839-59cd8f23.exe. SHA-256 bản mới là 8604474C660577F0BCAC66DC38613B966234B5D793ECB5F2E7808E188506585D. Quy trình giữ thư mục dữ liệu, hồ sơ trình duyệt, cookie phiên và cấu hình hiện có. Sau thử nghiệm còn 0 Edge headless của hồ sơ AccRe.
+
+Các tệp thay đổi gồm các nhóm dưới đây.
+
+- Đọc DOM và provider gồm tools/background_account_checker.py, app/providers/capcut_live_provider.py, app/providers/inspection_provider.py, app/providers/subscription_provider.py.
+- Worker, schema và lưu trữ gồm app/core/task_manager.py, app/models/__init__.py, app/database/storage.py, app/services/tasks.py, app/services/workspace.py, app/services/account_files.py.
+- UI hiện có gồm app/ui/window.py, app/ui/panels.py, app/ui/subscriptions.py, app/ui/common.py, app/ui/account_table.py.
+- Regression gồm tests/test_capcut_live_provider.py và tests/test_subscription_checkout.py.
+- Tài liệu gồm INTEGRATION_REPORT.md, TEST_REPORT.md và docs/background-account-checker.md.
+
+[Các bước Live, source bên ngoài đã đọc và giới hạn áp dụng](docs/background-account-checker.md)
+
 ## Cập nhật bản chính thức V4.3 ngày 29/11/2026
 
 Đã chuẩn hóa `build.bat` để cập nhật duy nhất `dist/AccRe-CapCut-Manager-V4.3.exe`. Quy trình trong `tools/update_release.ps1` chạy regression, build ứng viên cùng tên trong thư mục build, đóng đúng AccRe theo executable path trong dist, sao lưu bản cũ và thay EXE chính thức. Bố cục và cấu hình trong workspace.ini được bảo toàn qua thao tác đóng ứng dụng. Smoke thất bại sẽ khôi phục EXE đã sao lưu.

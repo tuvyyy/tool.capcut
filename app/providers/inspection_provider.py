@@ -72,6 +72,10 @@ class AccountInspection:
     purchase_platform: str = 'UNKNOWN'
     cancellation_status: str = 'UNKNOWN'
     subscription_source: str = ''
+    subscription_state: str = 'UNKNOWN'
+    subscription_read_status: str = 'NOT_RUN'
+    checkout_read_status: str = 'NOT_RUN'
+    checkout_reason: str = ''
 
     def checked(self, expected_email, expected_uid=''):
         expected = normalize_email(expected_email)
@@ -129,6 +133,15 @@ class AccountInspection:
             raise WorkflowError('Số tiền đã đọc không hợp lệ.')
         if self.completeness not in {'COMPLETE', 'PARTIAL'}:
             raise WorkflowError('Mức độ đầy đủ dữ liệu không hợp lệ.')
+        if self.subscription_state not in {'NONE_ACTIVE', 'ACTIVE', 'EXPIRED', 'UNKNOWN'}:
+            raise WorkflowError('Trạng thái subscription đọc được không hợp lệ.')
+        if self.subscription_state == 'NONE_ACTIVE' and self.membership != 'FREE':
+            raise WorkflowError('Kết quả gói và subscription không nhất quán.')
+        if self.subscription_read_status not in {'PASS', 'PARTIAL', 'FAILED', 'NOT_RUN'}:
+            raise WorkflowError('Trạng thái đọc subscription không hợp lệ.')
+        if self.checkout_read_status not in {
+                'NOT_RUN', 'PARTIAL', 'FAILED', 'ACCESS_DENIED', 'VERIFICATION_REQUIRED', 'NEEDS_LOGIN', 'NOT_VISIBLE'}:
+            raise WorkflowError('Trạng thái đọc checkout chưa được kiểm chứng.')
         if self.purchase_platform not in {'UNKNOWN', *(p.value for p in Platform)}:
             raise WorkflowError('Nền tảng mua không hợp lệ.')
         if self.cancellation_status not in {'UNKNOWN', 'ACTIVE', 'SCHEDULED', 'CANCELLED', 'EXPIRED'}:
@@ -147,6 +160,7 @@ class AccountInspection:
             observed_name=safe_text(self.observed_name, 120),
             account_uid=account_uid,
             terms=safe_text(self.terms, 300),
+            checkout_reason=safe_text(self.checkout_reason, 120),
         )
 
 

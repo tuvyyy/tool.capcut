@@ -21,7 +21,8 @@ HEADERS = ('Email', 'Trạng thái tài khoản', 'Gói', 'Trạng thái ưu đ�
            'Nguồn dữ liệu đọc', 'Xác minh danh tính', 'ID tài khoản CapCut',
            'Hết hạn đọc được', 'Thời điểm đọc', 'Trạng thái tác vụ', 'Mức đầy đủ', 'Bắt đầu đọc được',
            'Gia hạn tiếp theo đọc được', 'Tự gia hạn đọc được', 'Nền tảng mua đọc được',
-           'Trạng thái hủy đọc được', 'Nguồn subscription')
+           'Trạng thái hủy đọc được', 'Nguồn subscription', 'Subscription hiện tại',
+           'Kết quả đọc subscription', 'Kết quả đọc checkout', 'Chi tiết đọc checkout')
 
 
 ALIASES = (
@@ -165,7 +166,7 @@ def read_accounts(path):
 
 
 def _report_row(account, inspection=None, task=None):
-    if task and task[1] == 'CHECK_OFFER' and task[0] != 'SUCCESS':
+    if task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS':
         inspection = None
     cancelled = bool(account.cancel_verified_at and account.state in {State.CANCEL_VERIFIED, State.COMPLETED})
     currency = account.offer_currency
@@ -201,7 +202,10 @@ def _report_row(account, inspection=None, task=None):
             *insp_fields, task_label,
             *((inspection.completeness, inspection.started_on, inspection.renewal_on, inspection.renewal_status,
                inspection.purchase_platform, inspection.cancellation_status, redact(inspection.subscription_source))
-              if inspection else ('UNKNOWN', None, None, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN')))
+              if inspection else ('UNKNOWN', None, None, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN')),
+            *((inspection.subscription_state, inspection.subscription_read_status,
+               inspection.checkout_read_status, inspection.checkout_reason)
+              if inspection else ('UNKNOWN', 'NOT_RUN', 'NOT_RUN', '')))
 
 
 def safe_csv(value):

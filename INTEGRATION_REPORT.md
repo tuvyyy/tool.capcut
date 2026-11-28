@@ -1,5 +1,15 @@
 # AccRe V4 · Kiểm chứng tích hợp
 
+## Subscription và checkout Live sau baseline f19f57e
+
+Đã đọc Free Current plan và UID khớp liên kết bằng Edge headless trên một tài khoản thật. Subscription Inspector hiện phân biệt NONE_ACTIVE/PASS trong phạm vi CapCut Web với UNKNOWN/PARTIAL khi thiếu nguồn đọc. Ngày hiệu lực và gia hạn của gói trả phí chưa được thử do tài khoản đang Free.
+
+Đã thử mở checkout bằng Upgrade của card Pro. CapCut trả thông báo hạn chế do hoạt động bất thường trên tài khoản, nên chưa đọc được báo giá cuối. Nguồn giá hiện tại là MODAL_DISPLAY. Guard kiểm soát truy cập và tác vụ CHECK_CHECKOUT một tài khoản đã được bổ sung, cùng việc lưu trạng thái riêng vào schema v9.
+
+Nguồn CapCut thật đã chạy qua worker và tự lưu kết quả trong bản sao SQLite. Database chính đang bật Dừng khẩn cấp nên worker chính chưa chạy. Cờ bảo vệ được giữ nguyên. Migration được kiểm tra trên bản sao Live và Simulation, bảo toàn cột gốc. Cancellation và Payment Live chưa có lượt chạy do thiếu subscription trả phí, hành động hủy được phê duyệt và giao dịch/nguồn biên nhận phù hợp.
+
+[Kết quả từng bước, source đã tham khảo và phạm vi kiểm chứng](docs/background-account-checker.md)
+
 ## Triển khai tiếp ngày 29/11/2026
 
 Baseline `4b35cec` đã có Background Account Checker, CapCutLiveProvider, worker, schema v7 và export do Antigravity tích hợp. Theo bàn giao, Antigravity đã chạy Live end-to-end một tài khoản, 69 ca kiểm thử với một ca skip và hai smoke test EXE.

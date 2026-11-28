@@ -22,4 +22,6 @@ def parse_subscription_fields(values):
         'cancellation_status': cancellation if cancellation in {
             'ACTIVE', 'SCHEDULED', 'CANCELLED', 'EXPIRED'} else 'UNKNOWN',
         'subscription_source': str(values.get('source') or '')[:300],
+        'subscription_state': values.get('state', 'UNKNOWN'),
+        'subscription_read_status': values.get('read_status', 'PARTIAL'),
     }

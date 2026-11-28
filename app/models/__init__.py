@@ -86,6 +86,10 @@ class InspectionRecord(Base):
     purchase_platform: Mapped[str] = mapped_column(String(25), default='UNKNOWN')
     cancellation_status: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
     subscription_source: Mapped[str] = mapped_column(Text, default='')
+    subscription_state: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
+    subscription_read_status: Mapped[str] = mapped_column(String(16), default='NOT_RUN')
+    checkout_read_status: Mapped[str] = mapped_column(String(24), default='NOT_RUN')
+    checkout_reason: Mapped[str] = mapped_column(String(120), default='')
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 

@@ -267,7 +267,7 @@ class CapCutLiveProviderTests(unittest.TestCase):
             version = db.execute('PRAGMA user_version').fetchone()[0]
             acct_cols = {row[1] for row in db.execute('PRAGMA table_info(accounts)')}
             insp_cols = {row[1] for row in db.execute('PRAGMA table_info(account_inspections)')}
-        self.assertEqual(version, 8)
+        self.assertEqual(version, 9)
         self.assertIn('capcut_uid', acct_cols)
         for col in ('session_status', 'identity_level', 'observed_identity', 'observed_name',
                     'account_uid', 'price_scope', 'expires_on', 'terms'):

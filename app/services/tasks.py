@@ -84,7 +84,7 @@ class TaskStore:
         with self.db.write() as session:
             task = session.get(TaskRecord, identifier)
             account = session.get(Account, account_id)
-            if status == 'SUCCESS' and task.kind == 'CHECK_OFFER' and account and not account.demo and inspection is None:
+            if status == 'SUCCESS' and task.kind in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and account and not account.demo and inspection is None:
                 status, detail = 'FAILED', 'Tác vụ chưa trả về kết quả đọc dữ liệu.'
             if status == 'SUCCESS' and inspection is not None:
                 try:
@@ -113,7 +113,10 @@ class TaskStore:
                         purchase_price=inspection.purchase_price, completeness=inspection.completeness,
                         started_on=inspection.started_on, renewal_on=inspection.renewal_on,
                         purchase_platform=inspection.purchase_platform, cancellation_status=inspection.cancellation_status,
-                        subscription_source=inspection.subscription_source))
+                        subscription_source=inspection.subscription_source,
+                        subscription_state=inspection.subscription_state,
+                        subscription_read_status=inspection.subscription_read_status,
+                        checkout_read_status=inspection.checkout_read_status, checkout_reason=inspection.checkout_reason))
             task.status, task.detail, task.updated_at = status, detail, utc_now()
             log(session, 'Tác vụ', detail, 'INFO' if status == 'SUCCESS' else 'WARNING',
                 account_id=account_id, worker_id=worker_id, task_id=identifier)

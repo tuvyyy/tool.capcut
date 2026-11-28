@@ -13,6 +13,16 @@ SUBSCRIPTION_ACTIONS = {State.PRO_VERIFIED, State.PRO_NOT_VERIFIED, State.CANCEL
                         State.CANCEL_VERIFIED, State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.COMPLETED}
 
 
+def read_live_subscription(window, account):
+    if account.demo:
+        raise WorkflowError('Chọn tài khoản CapCut Live để đọc subscription.')
+    if window.job_active:
+        raise WorkflowError('Đợi thao tác hiện tại hoàn tất.')
+    if window.tasks.start(window.workspace, [account.id], 'CHECK_OFFER', 1,
+                          window.workspace.settings().timeout_seconds):
+        window.notice('Đang đọc subscription và gói hiện tại từ CapCut.')
+
+
 def inspect_stripe_test(window, item, action):
     from app.ui.payments import stripe_test_provider
 

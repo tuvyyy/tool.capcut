@@ -78,7 +78,7 @@ class Workspace:
             ranked = select(TaskRecord.id, func.row_number().over(
                 partition_by=TaskRecord.account_id,
                 order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())
-            ).label('rank')).where(TaskRecord.kind == 'CHECK_OFFER').subquery()
+            ).label('rank')).where(TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT'})).subquery()
             rows = session.scalars(select(InspectionRecord).join(
                 TaskRecord, TaskRecord.id == InspectionRecord.task_id).join(ranked, ranked.c.id == TaskRecord.id)
                 .where(ranked.c.rank == 1, TaskRecord.status == 'SUCCESS'))

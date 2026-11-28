@@ -56,7 +56,7 @@ class TaskManager(QObject):
     changed = Signal()
     finished = Signal()
     failed = Signal(str)
-    READ_KINDS = {'CHECK_ACCOUNT', 'CHECK_OFFER'}
+    READ_KINDS = {'CHECK_ACCOUNT', 'CHECK_OFFER', 'CHECK_CHECKOUT'}
 
     def __init__(self, inspector: InspectionProvider | None = None):
         super().__init__()
@@ -80,6 +80,8 @@ class TaskManager(QObject):
             return self.state, self.kind, dict(self.counts), dict(self.latest)
 
     def start(self, workspace, identifiers, kind, workers, timeout, recover=False):
+        if kind == 'CHECK_CHECKOUT' and not recover and len(set(identifiers)) != 1:
+            raise WorkflowError('Chọn một tài khoản để đọc checkout.')
         if not recover and kind not in self.READ_KINDS:
             raise WorkflowError('Hàng đợi worker chỉ nhận tác vụ kiểm tra.')
         if not 1 <= workers <= 12 or not 1 <= timeout <= 180:
@@ -182,7 +184,7 @@ class TaskManager(QObject):
                     token.checkpoint()
                     return result
                 except (OperationalError, RetryableInspectionError):
-                    if attempt == 2 or kind not in self.READ_KINDS:
+                    if attempt == 2 or kind not in self.READ_KINDS or kind == 'CHECK_CHECKOUT':
                         raise
                     token.stopped.wait(0.12)
         except TaskCancelled:
@@ -202,7 +204,7 @@ class TaskManager(QObject):
         token.checkpoint()
         if kind == 'CHECK_ACCOUNT':
             return 'SUCCESS', workspace.audit_account(identifier)
-        if kind == 'CHECK_OFFER':
+        if kind in {'CHECK_OFFER', 'CHECK_CHECKOUT'}:
             account = workspace.account(identifier)
             if not account.demo:
                 if self.inspector is None:
@@ -210,7 +212,11 @@ class TaskManager(QObject):
                 if account.archived or account.status != 'ACTIVE':
                     return 'CANCELLED', 'Tài khoản đã ngừng theo dõi.'
                 expected_uid = getattr(account, 'capcut_uid', '') or ''
-                observation = self.inspector.inspect(account, token).checked(account.email, expected_uid=expected_uid)
+                reader = (getattr(self.inspector, 'inspect_checkout', None)
+                          if kind == 'CHECK_CHECKOUT' else self.inspector.inspect)
+                if reader is None:
+                    return 'PROVIDER_UNAVAILABLE', 'Nguồn chưa hỗ trợ đọc checkout.'
+                observation = reader(account, token).checked(account.email, expected_uid=expected_uid)
                 detail = (
                     'Đã đọc dữ liệu tài khoản (email bị che — chỉ đọc, không dùng thanh toán).'
                     if observation.identity_level == 'MASKED_EMAIL'
@@ -218,7 +224,11 @@ class TaskManager(QObject):
                 )
                 if observation.completeness == 'PARTIAL':
                     detail += ' Kết quả một phần.'
+                if kind == 'CHECK_CHECKOUT':
+                    detail += f' Checkout {observation.checkout_read_status}.'
                 return 'SUCCESS', detail, observation
+            if kind == 'CHECK_CHECKOUT':
+                return 'PROVIDER_UNAVAILABLE', 'Tác vụ này đọc giao diện checkout CapCut Live.'
             if account.state not in {State.PENDING, State.PAYMENT_FAILED}:
                 raise WorkflowError('Ưu đãi đã gắn với quy trình thanh toán.')
             token.checkpoint()

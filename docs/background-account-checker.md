@@ -1,5 +1,32 @@
 # Kiểm chứng Background Account Checker
 
+## Subscription và checkout Live trên baseline f19f57e
+
+Đợt này đã chạy lại trên đúng một tài khoản chính chủ với hồ sơ Edge headless hiện có. Nguồn quan sát là /my-edit, modal quản lý gói và trang Settings của tài khoản.
+
+| Nghiệp vụ | Kết quả |
+|---|---|
+| Subscription Free | PASS trong phạm vi CapCut Web. Card Free có nhãn Current plan, trạng thái NONE_ACTIVE. Email bị che và UID khớp liên kết trước |
+| Ngày bắt đầu, hết hạn, ngày gia hạn, tự gia hạn và nền tảng mua của gói trả phí | NOT_RUN vì tài khoản thử đang Free. Các trường dữ liệu giữ UNKNOWN |
+| Worker và SQLite | PASS với nguồn CapCut thật và bản sao SQLite tách biệt. Worker tự đọc và ghi NONE_ACTIVE/PASS |
+| Worker trên database chính | NOT_RUN. Dừng khẩn cấp đang bật nên TaskManager từ chối chạy. Cờ này được giữ nguyên. Bản sao dùng riêng cho kiểm chứng có cờ tắt |
+| Mở checkout | FAILED tại bước bấm Upgrade của card Pro. CapCut hiển thị hạn chế do hoạt động bất thường trên tài khoản |
+| Tổng tiền cuối, thuế/phụ phí, phương thức thanh toán và điều khoản cuối tại checkout | NOT_RUN vì bước vào checkout bị chặn. Giá đọc được trước đó tiếp tục mang phạm vi MODAL_DISPLAY |
+| Cancellation Live | NOT_RUN. Tài khoản thử chưa có gói trả phí đang hoạt động hoặc hành động hủy được phê duyệt |
+| Payment và đối soát Live | NOT_RUN. Database Live chưa có giao dịch để đối soát và chưa có nguồn biên nhận CapCut được kiểm chứng |
+
+Playwright đã điều khiển DOM, chọn Upgrade và đọc được thông báo hạn chế từ CapCut. Trở ngại quan sát tại bước này thuộc kiểm soát truy cập của tài khoản. Đánh giá điều khoản dịch vụ nằm trong báo cáo tích hợp riêng.
+
+Inspector chỉ kết luận NONE_ACTIVE khi có đúng một card Current plan và card đó là Free. Badge Free riêng lẻ hoặc thiếu card hiện tại trả UNKNOWN/PARTIAL. Với card Pro/Standard/Ultra/Teams đang dùng, Inspector giữ ACTIVE/PARTIAL khi ngày hiệu lực và gia hạn còn thiếu. Trạng thái subscription được lưu riêng với mức đầy đủ của toàn bộ lần đọc.
+
+Tác vụ CHECK_CHECKOUT đọc một tài khoản đã chọn, xác minh UID trước khi chọn đúng Upgrade của Pro. Inspector dừng khi thấy thông báo hạn chế, CAPTCHA hoặc yêu cầu đăng nhập và lưu mã nguyên nhân. Tác vụ này không tự retry. Sau khi CapCut chặn lượt mở checkout ban đầu, các lần đọc tiếp theo chỉ đọc subscription và UID. Tác vụ checkout mới tích hợp chưa được chạy lại trên Live. Guard được kiểm tra bằng DOM fixture tái hiện đúng thông báo đã quan sát.
+
+UI hiện có thêm thao tác Đọc subscription ở chi tiết tài khoản và tác vụ Đọc checkout Live trong danh sách tác vụ. Worker tự lưu các quan sát hợp lệ vào schema v9, chi tiết và CSV/XLSX hiển thị trạng thái đọc subscription, checkout và nguyên nhân. Bản ghi cũ nhận UNKNOWN/NOT_RUN khi migrate. Migration v8 → v9 đã được kiểm tra trên bản sao Live và Simulation, giữ toàn bộ giá trị cột gốc.
+
+Source bổ sung được đọc tại [amazon-unsubscribe/background.js](https://github.com/naman03malhotra/amazon-unsubscribe/blob/cf0328f005f18214131a2337eb65ac560f4c9bd9/js/background.js) và content.js. Cơ chế lưu phase và abort có giá trị tham khảo, trong khi việc coi redirect hoặc form submitted là hoàn thành chưa đủ cho AccRe xác minh hủy. Repository không có dependency runtime và chưa xác minh được LICENSE riêng, dù README ghi MIT. Mã được đọc để so sánh kiến trúc.
+
+Đã đối chiếu thêm [Paddle SubscriptionScheduledChange](https://github.com/PaddleHQ/paddle-python-sdk/blob/2bf3d87f4b1fb80900f3a9b53bb3c0e2dd5ab430/paddle_billing/Entities/Subscriptions/SubscriptionScheduledChange.py), Apache-2.0, về action và effective_at tách biệt. Cancel-Ready, Stripe subscription-use-cases và Wallos tiếp tục cung cấp tham khảo về yêu cầu hủy, trạng thái invoice và auto_renew theo source đã ghi bên dưới. AccRe tái sử dụng các engine hiện có, giữ bước yêu cầu và xác minh riêng. Không thêm dependency hoặc chép selector, endpoint của các nền tảng đó.
+
 ## Triển khai tiếp ngày 29/11/2026
 
 Baseline `4b35cec` chứa tích hợp Antigravity. Theo bàn giao, Live một tài khoản và smoke EXE đã thành công, 68 ca đạt và một ca skip. Đợt tiếp tục đã đọc lại một tài khoản thật bằng Edge headless qua CapCutLiveProvider. Kết quả đã bỏ email, tên và UID.

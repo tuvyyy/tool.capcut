@@ -54,7 +54,7 @@ def build_rows(accounts, payments, tasks, inspections=None):
         payment = payments.get(account.id)
         pay_status = payment.status if payment is not None else '—'
         task = tasks.get(account.id)
-        if task and task[1] == 'CHECK_OFFER' and task[0] != 'SUCCESS':
+        if task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS':
             result = None
         cancellation = cancellation_label(account)
         attention = cancellation in {'Cần xác minh', 'Đang bật', 'Chưa rõ'} or pay_status in RECONCILE or account.state in FAILURES

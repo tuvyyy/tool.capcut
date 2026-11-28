@@ -159,6 +159,8 @@ def map_checker_output(account, raw):
         price_scope=price_scope,
         terms=str(prices.get('terms') or ''),
         purchase_price=purchase_int, completeness=completeness, **subscription,
+        checkout_read_status=(raw.get('checkout') or {}).get('status', 'NOT_RUN'),
+        checkout_reason=(raw.get('checkout') or {}).get('reason', ''),
     )
     return inspection.checked(account.email, expected_uid=expected_uid)
 
@@ -192,6 +194,12 @@ class CapCutLiveProvider:
         return max(1_000, int(token.remaining() * 1000))
 
     def inspect(self, account, token) -> AccountInspection:
+        return self._inspect(account, token, checkout=False)
+
+    def inspect_checkout(self, account, token) -> AccountInspection:
+        return self._inspect(account, token, checkout=True)
+
+    def _inspect(self, account, token, *, checkout):
         token.checkpoint()
         profile_dir = self._resolve_profile(account)
         executable = self._resolve_executable()
@@ -227,6 +235,8 @@ class CapCutLiveProvider:
                     steps,
                     checkpoint=token.checkpoint,
                     read_uid=should_read_uid,
+                    inspect_checkout=checkout,
+                    expected_uid=getattr(account, 'capcut_uid', '') or '',
                 )
             except PlaywrightTimeout as error:
                 raise TimeoutError('Hết thời gian đọc dữ liệu tài khoản CapCut.') from error
