@@ -1,0 +1,106 @@
+from datetime import datetime
+from uuid import uuid4
+
+from sqlalchemy import func, insert, select, update
+
+from app.core.security import redact
+from app.models import Account, InspectionRecord, TaskRecord, utc_now
+from app.services.workspace import log
+
+
+WAITING = ('QUEUED', 'PAUSED')
+TERMINAL = ('SUCCESS', 'FAILED', 'CANCELLED', 'MANUAL_REVIEW', 'UNKNOWN',
+            'VERIFICATION_REQUIRED', 'PROVIDER_UNAVAILABLE')
+
+
+class TaskStore:
+    def __init__(self, workspace):
+        self.db = workspace.db
+
+    def recover(self):
+        with self.db.write() as session:
+            interrupted = session.execute(update(TaskRecord).where(TaskRecord.status == 'RUNNING').values(
+                status='UNKNOWN', detail='Phiên trước kết thúc khi tác vụ đang chạy.', updated_at=utc_now())).rowcount
+            waiting = session.scalar(select(func.count()).select_from(TaskRecord).where(TaskRecord.status.in_(WAITING)))
+            if interrupted:
+                log(session, 'Khôi phục', f'{interrupted} tác vụ bị gián đoạn cần kiểm tra.', 'WARNING')
+            return interrupted, waiting
+
+    def prepare(self, identifiers, kind, recover=False):
+        with self.db.write() as session:
+            if recover:
+                rows = list(session.execute(select(TaskRecord.id, TaskRecord.account_id, TaskRecord.kind)
+                                            .where(TaskRecord.status.in_(WAITING))
+                                            .order_by(TaskRecord.created_at, TaskRecord.id)))
+                session.execute(update(TaskRecord).where(TaskRecord.status == 'PAUSED').values(status='QUEUED'))
+                return rows
+            batch = str(uuid4())
+            now = utc_now()
+            rows = []
+            for offset in range(0, len(identifiers), 400):
+                wanted = identifiers[offset:offset + 400]
+                active = set(session.scalars(select(Account.id).where(Account.id.in_(wanted), Account.archived.is_(False))))
+                pending = set(session.scalars(select(TaskRecord.account_id).where(
+                    TaskRecord.account_id.in_(wanted), TaskRecord.kind == kind, TaskRecord.status.in_((*WAITING, 'RUNNING')))))
+                rows.extend((str(uuid4()), identifier, kind) for identifier in wanted if identifier in active - pending)
+            if rows:
+                session.execute(insert(TaskRecord), [
+                    dict(id=identifier, batch=batch, account_id=account, kind=operation,
+                         status='QUEUED', created_at=now, updated_at=now)
+                    for identifier, account, operation in rows
+                ])
+                log(session, 'Tác vụ', f'Đã xếp {len(rows)} tác vụ {kind}.')
+            return rows
+
+    def state_for(self, identifiers):
+        counts = {}
+        with self.db.read() as session:
+            for offset in range(0, len(identifiers), 400):
+                result = session.execute(select(TaskRecord.status, func.count()).where(
+                    TaskRecord.id.in_(identifiers[offset:offset + 400])).group_by(TaskRecord.status))
+                for status, count in result:
+                    counts[status] = counts.get(status, 0) + count
+        return counts
+
+    def pending_count(self):
+        with self.db.read() as session:
+            return session.scalar(select(func.count()).select_from(TaskRecord).where(TaskRecord.status.in_(WAITING)))
+
+    def set_waiting(self, identifiers, new_status):
+        with self.db.write() as session:
+            for offset in range(0, len(identifiers), 400):
+                session.execute(update(TaskRecord).where(TaskRecord.id.in_(identifiers[offset:offset + 400]),
+                                                        TaskRecord.status.in_(WAITING)).values(
+                    status=new_status, updated_at=utc_now()))
+
+    def started(self, identifier, worker_id, attempts):
+        with self.db.write() as session:
+            session.execute(update(TaskRecord).where(TaskRecord.id == identifier).values(
+                status='RUNNING', worker_id=worker_id, attempts=attempts, updated_at=utc_now()))
+
+    def finished(self, identifier, account_id, worker_id, status, detail, inspection=None):
+        detail = redact(detail)
+        with self.db.write() as session:
+            task = session.get(TaskRecord, identifier)
+            account = session.get(Account, account_id)
+            if status == 'SUCCESS' and task.kind == 'CHECK_OFFER' and account and not account.demo and inspection is None:
+                status, detail = 'FAILED', 'Tác vụ chưa trả về kết quả đọc dữ liệu.'
+            if status == 'SUCCESS' and inspection is not None:
+                if not account or account.archived or account.demo or account.email != inspection.email:
+                    status, detail = 'VERIFICATION_REQUIRED', 'Tài khoản đã thay đổi trước khi lưu dữ liệu đọc.'
+                else:
+                    session.add(InspectionRecord(
+                        account_id=account_id, task_id=identifier, membership=inspection.membership, plan=inspection.plan.strip(),
+                        promotion=inspection.promotion, platform=inspection.platform, source=inspection.source.strip(),
+                        currency=inspection.currency, period=inspection.period, original_price=inspection.original_price,
+                        offer_price=inspection.offer_price, renewal_price=inspection.renewal_price,
+                        renewal_status=inspection.renewal_status))
+            task.status, task.detail, task.updated_at = status, detail, utc_now()
+            log(session, 'Tác vụ', detail, 'INFO' if status == 'SUCCESS' else 'WARNING',
+                account_id=account_id, worker_id=worker_id, task_id=identifier)
+        return status
+
+    def history(self, account_id, limit=30):
+        with self.db.read() as session:
+            return list(session.scalars(select(TaskRecord).where(TaskRecord.account_id == account_id)
+                                        .order_by(TaskRecord.updated_at.desc(), TaskRecord.id.desc()).limit(limit)))
