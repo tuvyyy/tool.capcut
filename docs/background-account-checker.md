@@ -1,5 +1,69 @@
 # Kiểm chứng Background Account Checker
 
+## Triển khai tiếp ngày 29/11/2026
+
+Baseline `4b35cec` chứa tích hợp Antigravity. Theo bàn giao, Live một tài khoản và smoke EXE đã thành công, 68 ca đạt và một ca skip. Đợt tiếp tục đã đọc lại một tài khoản thật bằng Edge headless qua CapCutLiveProvider. Kết quả đã bỏ email, tên và UID.
+
+```json
+{
+  "source": "CapCut Live",
+  "status": "READ",
+  "membership": "FREE",
+  "identity_level": "MASKED_EMAIL",
+  "uid_observed": true,
+  "uid_previously_bound": true,
+  "promotion": "FOUND",
+  "price_scope": "MODAL_DISPLAY",
+  "completeness": "PARTIAL",
+  "renewal_price_available": true,
+  "purchase_price_available": true,
+  "renewal_status": "UNKNOWN",
+  "purchase_platform": "UNKNOWN",
+  "cancellation_status": "UNKNOWN"
+}
+```
+
+Ngày bắt đầu, hết hạn và gia hạn tiếp theo đều chưa được nguồn này cung cấp. Provider được gọi trực tiếp rồi đóng context, chưa ghi quan sát mới vào database Live đang mở. Inspector bổ sung đọc các cặp nhãn/giá trị hiện rõ trong `.subscriptionModal-wrapper .subscription-details`, chỉ nhận ngày ISO và bỏ nhãn trùng hoặc dữ liệu ẩn. Bộ chọn vùng này chưa khớp phần chi tiết subscription trong lượt Live đã thử. DOM fixture đọc được ngày hết hạn và tự gia hạn OFF. Dữ liệu đọc được lưu cùng InspectionRecord và được hiển thị trong chi tiết, export. Các bước PRO_VERIFIED và CANCEL_VERIFIED vẫn cần xác minh riêng.
+
+## Checkout và hủy trong môi trường thử nghiệm
+
+`CheckoutEngine.prepare` đối chiếu báo giá cuối với email, gói, tham chiếu, tiền tệ, tổng tiền, giá gia hạn và hạn hiệu lực trước khi giữ ngân sách. Session được gắn duy nhất vào giao dịch. Đối soát đọc lại session và hóa đơn cùng customer, subscription, tiền tệ và số tiền. Biên nhận dùng một lần. Kết quả chưa rõ giữ UNKNOWN và khóa ngân sách. Khôi phục ứng dụng giữ liên kết session để đối soát.
+
+`SubscriptionEngine.verify_active` đối chiếu subscription với biên nhận, metadata tài khoản và kỳ hiệu lực từ nguồn. Yêu cầu tắt gia hạn cần phê duyệt email cụ thể. POST có idempotency key ổn định và gửi một lần. Phản hồi yêu cầu giữ CANCEL_PENDING. Bước xác minh riêng yêu cầu `cancel_at_period_end=true`, subscription còn active và ngày hết hạn rõ ràng. Lỗi kết nối chuyển CANCEL_UNKNOWN để đọc đối soát.
+
+StripeTestProvider chỉ nhận tài khoản mô phỏng và khóa `sk_test_` hoặc `rk_test_`. API version cố định ở `2024-06-20`. Phạm vi hỗ trợ một recurring line item, số lượng một, thuế gồm trong giá. Ngân sách hiện có áp dụng VND. Chưa có khóa merchant hoặc đối tượng Stripe sandbox được cung cấp. Đợt này kiểm chứng bằng fixture, chưa chạy yêu cầu tới Stripe sandbox thật. Thanh toán và hủy CapCut Live, App Store và Google Play chưa có adapter được kiểm chứng.
+
+Trong UI mô phỏng, thêm tài khoản có ưu đãi vào hàng đợi. Chi tiết giao dịch chờ có nút **Đọc checkout Stripe test**. Thiết lập `ACCRE_STRIPE_TEST_KEY` bằng khóa test của merchant sở hữu sandbox trước khi mở ứng dụng. Checkout Session cần `customer_email` khớp email mô phỏng, metadata `accre_reference` bằng tham chiếu giao dịch hiển thị và `accre_plan` bằng tên gói. Subscription tương ứng cần metadata trên cùng `accre_email`. Sau khi duyệt giữ ngân sách và hoàn thành checkout thử nghiệm trên Stripe, **Đối soát** tự đọc biên nhận. **Xác minh gói** lần lượt đọc gói, yêu cầu tắt gia hạn có phê duyệt và xác minh kết quả. Các yêu cầu mạng chạy qua BackgroundCall.
+
+Migration v7 lên v8 đã chạy trên bản sao cả Live và Simulation. So sánh mọi cột gốc trong mọi bảng xác nhận bảo toàn dữ liệu, SQLite integrity và foreign keys đều đạt. Database đang dùng vẫn ở schema v7 trong lượt kiểm chứng này. EXE mới tự sao lưu và nâng schema khi mở thư mục đó.
+
+## Source đã tham khảo
+
+Source được tải vào thư mục dữ liệu cục bộ bị Git bỏ qua và chỉ đọc mã. Phần bổ sung trong AccRe được viết riêng. Các thành phần chưa rõ giấy phép, GPL hoặc AGPL chỉ dùng để so sánh kiến trúc.
+
+| Repository và source đã đọc | Quan sát |
+|---|---|
+| [playwright-python, browser.py và browser_type.py](https://github.com/microsoft/playwright-python/tree/d0d2bce89c2ac5d4578b4de6631f0e3707b3e866/playwright/_impl) | Quản lý context và vòng đời browser, Apache-2.0 |
+| [playwright, browserContext.ts](https://github.com/microsoft/playwright/blob/a804c193562095b0da20e5d4679fa87e4c8e5563/packages/playwright-core/src/server/browserContext.ts) | Đóng context và storage state, Apache-2.0 |
+| [Capcut-Account-Creator, main.py](https://github.com/baaaaan1/Capcut-Account-Creator/blob/93c09774b836f9271b234f5e00b0063a95e79818/main.py) | finally đóng context, giấy phép chưa rõ |
+| [DreaminaCapcutAccount, main.py](https://github.com/pitter2416/DreaminaCapcutAccount/blob/c2bb75f7b1ad7c6c03d23d66c8b73c83931fa5e5/main.py) | Throttle lỗi và kết quả worker, chưa thấy giấy phép |
+| [cc-Auto-reg, main.py](https://github.com/thucvu97/cc-Auto-reg/blob/3f232ba1ecd4b5d5cf518ab9032c5621b839b975/main.py) | Dọn browser trong finally, chưa thấy giấy phép |
+| [checkout-single-subscription, server.py](https://github.com/stripe-samples/checkout-single-subscription/blob/19f81b6717c152cfa30911d16604fc7e6edfeefe/server/python/server.py) | Retrieve Checkout Session, MIT |
+| [subscription-use-cases, server.py](https://github.com/stripe-samples/subscription-use-cases/blob/fb6e9d4a01bcbaea17eb3ad686e0e97e79f1def2/fixed-price-subscriptions/server/python/server.py) | Invoice và vòng đời subscription, MIT |
+| [stripe-python, requestor và webhook](https://github.com/stripe/stripe-python/tree/130f4259c5e1f5d5faf9cf17df3de72b140c6a69/stripe) | Idempotency và chữ ký webhook, MIT. AccRe dùng polling API xác thực |
+| [killbill, PaymentProcessor.java](https://github.com/killbill/killbill/blob/5c549cbfbb0a961cca8c63b2a6c35fcc974cb2e9/payment/src/main/java/org/killbill/billing/payment/core/PaymentProcessor.java) | Tách thao tác, khóa tài khoản và external key, Apache-2.0 |
+| [medusa-playwright-payment-testing](https://github.com/Git-Raini/medusa-playwright-payment-testing/tree/58100127dd89f61ee84fb779c8d18dab2ff07d82) | PaymentPage.ts và CheckoutPage.ts rỗng, paymentData.ts có fixture thẻ |
+| [capcut-store, verify/route.ts](https://github.com/mith268/capcut-store/blob/2ac34b40a5482bc2789eb64dbe9f826de92d2475/src/app/api/checkout/verify/route.ts) | HMAC Razorpay và đơn đã PAID. Checkout merchant riêng, chưa thấy giấy phép |
+| [Wallos, subscriptions.php và scripts/subscriptions.js](https://github.com/ellite/Wallos/blob/6e43a0d819973f82d55b20e48367fe7605737651/subscriptions.php) | Tách next_payment, inactive và auto_renew, GPL-3.0 |
+| [Cancel-Ready, cancelkit.js](https://github.com/Prajwalvv/Cancel-Ready/blob/ca6ccb3713cff5b1345e9f6115bb9e5a2bae1c06/cancelkit.js) | Xác nhận yêu cầu hủy, chưa thấy giấy phép |
+| [lago, docker-compose.yml](https://github.com/getlago/lago/blob/3808673868b715e6ce2d07885feb75bb0d9bb028/docker-compose.yml), [lago-api, subscription.rb](https://github.com/getlago/lago-api/blob/main/app/models/subscription.rb) | Đã đọc thêm backend tách canceled/terminated và thời điểm hiệu lực, AGPL-3.0 |
+
+Đối chiếu thêm tài liệu Stripe về [Checkout Session](https://docs.stripe.com/api/checkout/sessions/object), [subscription update](https://docs.stripe.com/api/subscriptions/update) và [testing](https://docs.stripe.com/testing).
+
+## Ghi chép PoC trước tích hợp
+
+Các mục còn lại bên dưới là kết quả lịch sử của PoC cục bộ trước khi Antigravity tích hợp Live. Phần mô tả lượt CapCut chưa chạy thuộc thời điểm đó.
+
 ## Kết quả đã chạy trên Windows
 
 Playwright Python 1.65.2 đã chạy Chromium 159.0.8154.6 và Microsoft Edge 158.0.4370.45 ở chế độ headless. Cả hai đọc được DOM trong lượt kiểm tra khởi động.

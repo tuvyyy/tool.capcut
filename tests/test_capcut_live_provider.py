@@ -178,7 +178,11 @@ class CapCutLiveProviderTests(unittest.TestCase):
         self.assertEqual(saved.observed_identity, 'o***d@gmail.com')
         self.assertEqual(saved.price_scope, 'MODAL_DISPLAY')
         self.assertEqual(saved.account_uid, '777888999000')
-        self.assertEqual(self.workspace.account(ok_acc.id).capcut_uid, '777888999000')
+        self.assertEqual(self.workspace.account(ok_acc.id).capcut_uid, '')
+        # Masked email cannot establish the first authoritative UID binding.
+        with self.live_db.write() as session:
+            from app.models import Account
+            session.get(Account, ok_acc.id).capcut_uid = '777888999000'
 
         # MASKED_EMAIL must NEVER authorize payment or populate checkout quote
         reloaded = self.workspace.account(ok_acc.id)
@@ -258,12 +262,12 @@ class CapCutLiveProviderTests(unittest.TestCase):
         store = TaskStore(self.workspace)
         self.assertEqual([store.history(i)[0].status for i in ids], ['CANCELLED', 'CANCELLED'])
 
-    def test_v6_database_migrates_cleanly_to_v7(self):
+    def test_current_schema_contains_identity_fields(self):
         with connection(self.live_db.path, True) as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             acct_cols = {row[1] for row in db.execute('PRAGMA table_info(accounts)')}
             insp_cols = {row[1] for row in db.execute('PRAGMA table_info(account_inspections)')}
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
         self.assertIn('capcut_uid', acct_cols)
         for col in ('session_status', 'identity_level', 'observed_identity', 'observed_name',
                     'account_uid', 'price_scope', 'expires_on', 'terms'):

@@ -40,6 +40,8 @@ class PaymentResult:
     outcome: str
     evidence: str
     amount: int | None = None
+    receipt_id: str | None = None
+    subscription_id: str | None = None
 
 
 class PaymentProvider(Protocol):

@@ -1,8 +1,24 @@
 # AccRe V4 · Kiểm chứng tích hợp
 
+## Triển khai tiếp ngày 29/11/2026
+
+Baseline `4b35cec` đã có Background Account Checker, CapCutLiveProvider, worker, schema v7 và export do Antigravity tích hợp. Theo bàn giao, Antigravity đã chạy Live end-to-end một tài khoản, 69 ca kiểm thử với một ca skip và hai smoke test EXE.
+
+Đợt này đã chạy lại provider headless trên một hồ sơ CapCut thật. Đọc được Free, email bị che, UID khớp liên kết sẵn có và giá Upgrade Modal. Kết quả `PARTIAL`, phạm vi `MODAL_DISPLAY`. Ngày bắt đầu, hết hạn, gia hạn tiếp theo, nền tảng mua, trạng thái hủy và tự gia hạn đều chưa đọc được từ trang này. Lượt đọc kỹ thuật đã thực hiện thành công. Giới hạn điều khoản cần được đối chiếu riêng với phạm vi sử dụng thực tế.
+
+Đã sửa suy diễn giá gia hạn và ưu đãi, giữ riêng Standard/Pro/Ultra/Teams, chặn sai hoặc thiếu UID khi hồ sơ đã liên kết. MASKED_EMAIL giữ mức quan sát. UID mới chỉ được liên kết từ email đầy đủ khớp chính xác. Lượt đọc thất bại ẩn quan sát cũ khỏi kết quả hiện tại và giữ lịch sử trong SQLite.
+
+Schema v8 bổ sung thông tin subscription, giá mua, mức đầy đủ và các liên kết checkout/biên nhận. Inspector chỉ đọc cặp nhãn/giá trị hiển thị trong vùng chi tiết subscription hiện tại. Bộ chọn `.subscriptionModal-wrapper .subscription-details` chưa được xác nhận có mặt trong trang Live đã thử. Các trường này mới được kiểm chứng bằng DOM fixture và giữ UNKNOWN khi thiếu nguồn. Luồng đọc hiện tại tự lưu các quan sát hợp lệ và hiển thị trong chi tiết, export.
+
+CheckoutEngine và SubscriptionEngine tái sử dụng ngân sách, trạng thái và giao dịch SQLite. StripeTestProvider đọc Checkout Session và hóa đơn qua Stripe API, dùng tham chiếu ổn định khi yêu cầu tắt gia hạn rồi yêu cầu bước đọc xác minh riêng. UI mô phỏng có thao tác đọc checkout Stripe test trong chi tiết giao dịch chờ. Đối soát và xác minh gói gọi provider khi giao dịch đã gắn với Stripe test.
+
+Chưa có khóa merchant test, Checkout Session hoặc subscription Stripe sandbox được cấp cho đợt này. Các ca thanh toán và hủy mới chạy với fixture theo hợp đồng Stripe, chưa chạy trên máy chủ Stripe sandbox. Thanh toán hoặc hủy subscription CapCut thật vẫn cần nguồn tích hợp tương ứng với nền tảng mua và phê duyệt hành động của chủ tài khoản.
+
+[Hướng dẫn, nguồn tham khảo và giới hạn kiểm chứng](docs/background-account-checker.md) · [Kiểm thử](TEST_REPORT.md)
+
 ## Tính khả thi của CapCut Live · 28/11/2026
 
-**BLOCKED tại PoC một tài khoản.** Đã đọc trang giá công khai và đối chiếu tài liệu chính thức. Chưa xác minh được phương thức CapCut cấp phép cho AccRe tự động lấy giá theo tài khoản. Đợt này chưa dùng phiên đăng nhập thật và chưa thu thập kết quả giá cá nhân nào.
+Đánh giá lịch sử trước tích hợp Antigravity. Ở thời điểm đánh giá này mới đọc trang giá công khai và tài liệu chính thức. Kết quả triển khai mới được ghi ở mục ngày 29/11/2026 phía trên. Các giới hạn kỹ thuật và điều kiện PoC bên dưới thuộc lần đánh giá cũ.
 
 ### Các kênh tích hợp đã đối chiếu
 

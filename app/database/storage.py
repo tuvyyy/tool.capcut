@@ -8,7 +8,7 @@ from uuid import uuid4
 from app.core.state_machine import WorkflowError
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -36,6 +36,15 @@ V7_INSPECTION_COLUMNS = {
     'price_scope': "VARCHAR(24) NOT NULL DEFAULT 'UNKNOWN'",
     'expires_on': 'DATE',
     'terms': "TEXT NOT NULL DEFAULT ''",
+}
+
+
+V8_INSPECTION_COLUMNS = {
+    'purchase_price': 'INTEGER', 'completeness': "VARCHAR(16) NOT NULL DEFAULT 'PARTIAL'",
+    'started_on': 'DATE', 'renewal_on': 'DATE',
+    'purchase_platform': "VARCHAR(25) NOT NULL DEFAULT 'UNKNOWN'",
+    'cancellation_status': "VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'",
+    'subscription_source': "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -104,11 +113,19 @@ def migrate_schema(path):
             ).fetchone()
             if has_inspections and version < 7:
                 tables['account_inspections'] = dict(V7_INSPECTION_COLUMNS)
+            if has_inspections and version < 8:
+                tables['account_inspections'] = tables.get('account_inspections', {}) | V8_INSPECTION_COLUMNS
+            if version < 8:
+                tables['payments'] = {'checkout_session_id': 'VARCHAR(255)', 'receipt_id': 'VARCHAR(255)',
+                                      'subscription_id': 'VARCHAR(255)'}
             for table, columns in tables.items():
                 existing = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
                 for column, sql_type in columns.items():
                     if column not in existing:
                         db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {sql_type}')
+            if version < 8:
+                db.execute('CREATE UNIQUE INDEX IF NOT EXISTS checkout_session_once ON payments(checkout_session_id)')
+                db.execute('CREATE UNIQUE INDEX IF NOT EXISTS receipt_once ON payments(receipt_id)')
             if version < 2:
                 db.execute("UPDATE accounts SET profile_key='account-'||id WHERE profile_key=''")
                 db.execute("""UPDATE accounts SET state='CANCEL_VERIFIED'
@@ -207,7 +224,8 @@ def open_scopes(root):
 def _financial_snapshot(db):
     return set(db.execute("""SELECT p.reference,p.status,p.amount,p.actual_amount,p.budget_day,
         a.profile_key,a.email,a.state,a.activated_on,a.expires_on,a.cancel_verified_at,
-        a.renewal_status,a.renewal_on,a.renewal_checked_at,p.evidence,a.cancel_evidence
+        a.renewal_status,a.renewal_on,a.renewal_checked_at,p.evidence,a.cancel_evidence,
+        p.checkout_session_id,p.receipt_id,p.subscription_id
         FROM payments p JOIN accounts a ON a.id=p.account_id
         WHERE p.status IN ('PROCESSING','UNKNOWN','PAID','FAILED')"""))
 

@@ -8,6 +8,7 @@ from playwright.sync_api import Error as PlaywrightError, TimeoutError as Playwr
 from app.core.price_parser import parse_prices
 from app.core.quote import currency_code, parse_quote_price
 from app.core.state_machine import Platform, WorkflowError
+from app.providers.subscription_provider import parse_subscription_fields
 from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
 from app.services.browser import ACTIVE as BROWSER_ACTIVE, Browser
 from tools.background_account_checker import (
@@ -93,12 +94,7 @@ def map_checker_output(account, raw):
         identity_level = 'UNKNOWN'
 
     raw_tier = (raw.get('tier') or '').upper()
-    if raw_tier in {'PRO', 'ULTRA', 'TEAMS'}:
-        membership = 'PRO'
-    elif raw_tier == 'FREE':
-        membership = 'FREE'
-    else:
-        membership = 'UNKNOWN'
+    membership = raw_tier if raw_tier in {'FREE', 'STANDARD', 'PRO', 'ULTRA', 'TEAMS'} else 'UNKNOWN'
 
     plan_label = (raw.get('plan_label') or '').strip()
     if not plan_label:
@@ -111,6 +107,9 @@ def map_checker_output(account, raw):
     purchase_int, purchase_currency = parse_dom_money(purchase_raw, orig_currency or fallback_currency)
     renewal_int, renewal_currency = parse_dom_money(prices.get('renewal'), purchase_currency or orig_currency or fallback_currency)
 
+    if len({c for c in (orig_currency, purchase_currency, renewal_currency, fallback_currency) if c}) > 1:
+        raise WorkflowError('Giá đọc được có tiền tệ không nhất quán.')
+
     currency = purchase_currency or orig_currency or renewal_currency or (
         currency_code(fallback_currency) if fallback_currency else None
     )
@@ -119,25 +118,21 @@ def map_checker_output(account, raw):
     price_source = raw.get('price_source')
     price_scope = 'MODAL_DISPLAY' if price_source == 'account_upgrade_modal' else 'UNKNOWN'
 
-    offer_price = None
-    original_price = None
-    renewal_price = None
-    if original_int is not None and purchase_int is not None and purchase_int < original_int and period is not None:
+    original_price = original_int
+    offer_price = purchase_int if prices.get('offer') else None
+    renewal_price = renewal_int
+    promotion = 'UNKNOWN'
+    if original_int is not None and offer_price is not None and offer_price < original_int:
         promotion = 'FOUND'
-        original_price = original_int
-        offer_price = purchase_int
-        renewal_price = renewal_int if renewal_int is not None else original_int
-    elif purchase_int is not None or original_int is not None:
+    elif raw.get('promotion') == 'ABSENT':
         promotion = 'ABSENT'
-        original_price = original_int if original_int is not None else purchase_int
-        renewal_price = renewal_int if renewal_int is not None else original_price
-    elif membership == 'PRO':
-        promotion = 'ABSENT'
-    else:
-        promotion = 'UNKNOWN'
 
-    if original_price is None and offer_price is None and renewal_price is None:
-        currency = None
+    subscription = parse_subscription_fields(raw.get('subscription') or {})
+    completeness = 'COMPLETE' if (
+        raw.get('status') == 'OK' and membership != 'UNKNOWN' and identity_level == 'EXACT'
+        and promotion != 'UNKNOWN' and renewal_price is not None
+        and purchase_int is not None and period is not None
+    ) else 'PARTIAL'
 
     observed_uid = str(raw.get('account_uid') or '').strip()
     expected_uid = str(getattr(account, 'capcut_uid', '') or '').strip()
@@ -155,15 +150,15 @@ def map_checker_output(account, raw):
         original_price=original_price,
         offer_price=offer_price,
         renewal_price=renewal_price,
-        renewal_status='UNKNOWN',
+        renewal_status=(raw.get('subscription') or {}).get('renewal_status', 'UNKNOWN'),
         session_status='VALID' if raw.get('authenticated') else 'UNKNOWN',
         identity_level=identity_level,
         observed_identity=str(raw.get('identity') or ''),
         observed_name=str(raw.get('display_name') or ''),
         account_uid=observed_uid,
         price_scope=price_scope,
-        expires_on=None,
         terms=str(prices.get('terms') or ''),
+        purchase_price=purchase_int, completeness=completeness, **subscription,
     )
     return inspection.checked(account.email, expected_uid=expected_uid)
 
@@ -223,7 +218,7 @@ class CapCutLiveProvider:
             try:
                 token.checkpoint()
                 page = context.pages[0] if context.pages else context.new_page()
-                should_read_uid = self.read_uid and token.remaining() > 7.0
+                should_read_uid = bool(account.capcut_uid) or (self.read_uid and token.remaining() > 7.0)
                 raw = read_capcut_account_ui(
                     page,
                     self.url,

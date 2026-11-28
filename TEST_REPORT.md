@@ -1,5 +1,35 @@
 # Kết quả kiểm thử AccRe
 
+## Subscription và checkout ngày 29/11/2026
+
+Baseline `4b35cec` chứa phần Antigravity đã bàn giao. Theo bàn giao, Live end-to-end một tài khoản, 69 test gồm một skip và smoke EXE đã thành công. Đợt này giữ phần tích hợp đó và phát triển trên nhánh `codex/subscription-payment-hardening`.
+
+Regression cuối chạy **83 ca trong 49,390 giây**, **82 đạt và một skip**. Ca skip là kiểm thử Edge native tùy chọn. Bộ mới có 14 ca cho DOM subscription, gói Ultra hiện tại, giá gia hạn bị thiếu, dữ liệu một phần, UID, kết quả cũ, checkout, phê duyệt, coupon, sản phẩm, ngân sách, receipt dùng một lần, lỗi mạng, khôi phục, yêu cầu hủy và xác minh riêng. PoC `self-test` headless vẫn PASS.
+
+EXE mới tại `dist/AccRe-CapCut-Manager-Subscription.exe` được build bằng PyInstaller 6.22.3. Cả `--smoke-test` và `--browser-smoke` trả mã 0. Source smoke cũng trả mã 0. SHA-256 EXE là `28C9A3E75682D46EBAFE5A576E81E51FE3552CA0DA289417F0D3755E8340C17A`. Phần kiểm tra đóng gói xác nhận cả StripeTestProvider, Subscription Inspector và hai engine có trong dependency graph.
+
+| Phạm vi | Kết quả thực sự đã chạy |
+|---|---|
+| CapCut Live, một tài khoản | Provider headless đọc Free, email bị che, UID khớp liên kết trước, ưu đãi và giá mua/gia hạn từ Upgrade Modal. Kết quả PARTIAL và MODAL_DISPLAY. Context đã đóng, kiểm tra còn 0 headless browser của hồ sơ AccRe |
+| Subscription Live | Chưa đọc được ngày bắt đầu/hết hạn/gia hạn tiếp theo, nền tảng mua, trạng thái hủy và tự gia hạn. Các trường giữ UNKNOWN |
+| DOM fixture | Đọc ngày hết hạn ISO và trạng thái OFF, bỏ ngày bị ẩn, giữ riêng Ultra từ Current plan, để trống giá gia hạn khi helper thiếu thông tin |
+| Checkout và cancellation fixture | Chuẩn hóa báo giá cuối và tổng gia hạn, kiểm tra product/period/coupon, giữ ngân sách, đối soát receipt, phục hồi UNKNOWN, phê duyệt tắt gia hạn và đọc lại để xác minh |
+| Stripe sandbox thật | Chưa chạy vì chưa có khóa merchant test, Checkout Session và subscription sandbox được cung cấp |
+| Tài chính hoặc hủy CapCut thật | Chưa có adapter được kiểm chứng cho nguồn quản lý tương ứng |
+| Migration v7 → v8 | Chạy trên bản sao Live và Simulation. Mọi giá trị của mọi cột gốc trong mọi bảng đều giữ nguyên. Integrity và foreign keys đạt. Database đang dùng vẫn v7 trong đợt thử này |
+
+Lượt đọc Live gọi provider trực tiếp để kiểm chứng và xuất tóm tắt đã che trong thư mục dữ liệu bị Git bỏ qua. Lượt đó chưa lưu quan sát mới vào database Live đang mở. Luồng worker tự lưu được kiểm chứng bằng fixture. Các tác vụ tài chính thử nghiệm sử dụng tài khoản mô phỏng và nguồn Stripe test có khóa riêng, chạy qua BackgroundCall trên UI hiện có.
+
+Các tệp thay đổi trong đợt này gồm các nhóm dưới đây.
+
+- Provider và mô hình gồm `app/providers/base_provider.py`, `app/providers/inspection_provider.py`, `app/providers/capcut_live_provider.py`, `app/providers/subscription_provider.py`, `app/providers/stripe_test_provider.py`, `app/models/__init__.py`.
+- Worker, lưu trữ và engine gồm `app/core/task_manager.py`, `app/database/storage.py`, `app/services/tasks.py`, `app/services/workspace.py`, `app/services/checkout_engine.py`, `app/services/subscription_engine.py`, `app/services/account_files.py`.
+- UI hiện có gồm `app/ui/account_table.py`, `app/ui/panels.py`, `app/ui/payments.py`, `app/ui/subscriptions.py`.
+- PoC và kiểm thử gồm `tools/background_account_checker.py`, `tests/test_capcut_live_provider.py`, `tests/test_inspection_batch.py`, `tests/test_subscription_checkout.py`.
+- Tài liệu gồm `INTEGRATION_REPORT.md`, `TEST_REPORT.md`, `docs/background-account-checker.md`.
+
+[Hướng dẫn và source tham khảo](docs/background-account-checker.md)
+
 ## Kiểm thử backend hàng loạt
 
 **62 ca đạt**, một ca Edge native bỏ qua mặc định, tổng 63 ca trong 43,815 giây. Smoke test chạy mã nguồn bằng cơ sở dữ liệu tạm, trả mã 0.

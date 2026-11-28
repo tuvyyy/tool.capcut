@@ -65,6 +65,13 @@ class AccountInspection:
     price_scope: str = 'UNKNOWN'
     expires_on: date | None = None
     terms: str = ''
+    purchase_price: int | None = None
+    completeness: str = 'PARTIAL'
+    started_on: date | None = None
+    renewal_on: date | None = None
+    purchase_platform: str = 'UNKNOWN'
+    cancellation_status: str = 'UNKNOWN'
+    subscription_source: str = ''
 
     def checked(self, expected_email, expected_uid=''):
         expected = normalize_email(expected_email)
@@ -81,6 +88,8 @@ class AccountInspection:
             if email != expected:
                 raise VerificationRequired('SECURITY')
             observed_identity = self.observed_identity or email
+            if normalize_email(observed_identity) != expected:
+                raise VerificationRequired('SECURITY')
         elif self.identity_level == 'MASKED_EMAIL':
             if email != expected:
                 raise VerificationRequired('SECURITY')
@@ -97,9 +106,13 @@ class AccountInspection:
         expected_uid = _clean_uid(expected_uid)
         if expected_uid and account_uid and account_uid != expected_uid:
             raise VerificationRequired('SECURITY')
+        if expected_uid and not account_uid:
+            raise VerificationRequired('SECURITY')
+        if self.identity_level == 'UNKNOWN' or self.session_status != 'VALID':
+            raise VerificationRequired('SECURITY')
 
-        prices = (self.original_price, self.offer_price, self.renewal_price)
-        if self.membership not in {'FREE', 'PRO', 'UNKNOWN'} or self.promotion not in {'FOUND', 'ABSENT', 'UNKNOWN'}:
+        prices = (self.original_price, self.offer_price, self.renewal_price, self.purchase_price)
+        if self.membership not in {'FREE', 'STANDARD', 'PRO', 'ULTRA', 'TEAMS', 'UNKNOWN'} or self.promotion not in {'FOUND', 'ABSENT', 'UNKNOWN'}:
             raise WorkflowError('Nguồn dữ liệu chưa xác nhận gói hoặc trạng thái ưu đãi.')
         if not safe_text(self.plan, 60) or self.renewal_status not in {'ON', 'OFF', 'UNKNOWN'}:
             raise WorkflowError('Thiếu tên gói hoặc trạng thái gia hạn không hợp lệ.')
@@ -114,8 +127,17 @@ class AccountInspection:
         limit = 1_000_000_000 if self.currency == VND else 9_999_999_999_999
         if any(price is not None and (type(price) is not int or not 0 <= price <= limit) for price in prices):
             raise WorkflowError('Số tiền đã đọc không hợp lệ.')
-        if self.promotion == 'FOUND' and (self.period is None or None in prices):
-            raise WorkflowError('Nguồn dữ liệu chưa trả đủ giá gốc, giá ưu đãi, giá gia hạn và chu kỳ.')
+        if self.completeness not in {'COMPLETE', 'PARTIAL'}:
+            raise WorkflowError('Mức độ đầy đủ dữ liệu không hợp lệ.')
+        if self.purchase_platform not in {'UNKNOWN', *(p.value for p in Platform)}:
+            raise WorkflowError('Nền tảng mua không hợp lệ.')
+        if self.cancellation_status not in {'UNKNOWN', 'ACTIVE', 'SCHEDULED', 'CANCELLED', 'EXPIRED'}:
+            raise WorkflowError('Trạng thái hủy không hợp lệ.')
+        for value in (self.started_on, self.expires_on, self.renewal_on):
+            if value is not None and type(value) is not date:
+                raise WorkflowError('Ngày subscription không hợp lệ.')
+        if self.started_on and self.expires_on and self.started_on > self.expires_on:
+            raise WorkflowError('Ngày bắt đầu sau ngày hết hạn.')
         if self.promotion == 'ABSENT' and self.offer_price is not None:
             raise WorkflowError('Nguồn dữ liệu báo có giá ưu đãi nhưng trạng thái không khớp.')
         return replace(

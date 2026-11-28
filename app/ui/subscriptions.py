@@ -6,10 +6,41 @@ from app.core.security import required_evidence
 from app.core.state_machine import OfferState, Platform, State, TRANSITIONS, WorkflowError
 from app.services.browser import SUBSCRIPTIONS
 from app.ui.common import Form, button, choices, field, status
+from app.services.subscription_engine import SubscriptionEngine
 
 
 SUBSCRIPTION_ACTIONS = {State.PRO_VERIFIED, State.PRO_NOT_VERIFIED, State.CANCEL_PENDING,
                         State.CANCEL_VERIFIED, State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.COMPLETED}
+
+
+def inspect_stripe_test(window, item, action):
+    from app.ui.payments import stripe_test_provider
+
+    account, payment = item.account, item.payment
+    if not account.demo or not payment or not payment.subscription_id or not payment.receipt_id:
+        raise WorkflowError('Cần biên nhận Stripe test đã xác minh.')
+    engine = SubscriptionEngine(window.workspace, stripe_test_provider())
+    if action == 'VERIFY_ACTIVE':
+        callback = lambda: engine.verify_active(account.id, payment.subscription_id)
+    elif action == 'VERIFY_CANCELLATION':
+        callback = lambda: engine.verify_cancellation(account.id, payment.subscription_id)
+    elif action == 'DISABLE_RENEWAL':
+        form = Form(window, 'Tắt tự gia hạn Stripe test', f'{account.email} · {account.plan}')
+        approval = QCheckBox('Phê duyệt tắt tự gia hạn của subscription thử nghiệm này')
+        form.fields.addRow(approval)
+
+        def submit():
+            if not approval.isChecked():
+                raise WorkflowError('Cần phê duyệt tài khoản và hành động tắt tự gia hạn.')
+            window.background(lambda: engine.disable_renewal(account.id, payment.subscription_id,
+                                                            approved_email=account.email),
+                              lambda result: window.saved(f'Stripe test · {result}'))
+
+        form.show_for(submit, 'Gửi yêu cầu')
+        return
+    else:
+        raise WorkflowError('Hành động subscription không hợp lệ.')
+    window.background(callback, lambda _: window.saved('Đã xác minh subscription Stripe test.'))
 INSTRUCTIONS = {
     Platform.WEB: 'Trong CapCut, mở gói đăng ký hoặc thanh toán của đúng tài khoản.',
     Platform.APPLE: 'Đăng nhập Tài khoản Apple dùng khi mua. Trên iPhone, mở Cài đặt → Tài khoản Apple → Đăng ký.',
@@ -35,6 +66,15 @@ def open_subscription(window, account):
 
 def verify_subscription(window, item):
     account = item.account
+    if account.demo and item.payment and item.payment.subscription_id:
+        action = {
+            State.PAID: 'VERIFY_ACTIVE', State.PRO_NOT_VERIFIED: 'VERIFY_ACTIVE',
+            State.PRO_VERIFIED: 'DISABLE_RENEWAL', State.CANCEL_PENDING: 'VERIFY_CANCELLATION',
+            State.CANCEL_UNKNOWN: 'VERIFY_CANCELLATION', State.CANCEL_FAILED: 'VERIFY_CANCELLATION',
+        }.get(account.state)
+        if action:
+            inspect_stripe_test(window, item, action)
+            return
     targets = subscription_actions(account, item.payment)
     if not targets:
         window.notice('Chưa có bước xác minh gói phù hợp với trạng thái hiện tại.', True)

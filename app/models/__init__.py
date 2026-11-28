@@ -79,6 +79,13 @@ class InspectionRecord(Base):
     price_scope: Mapped[str] = mapped_column(String(24), default='UNKNOWN')
     expires_on: Mapped[date | None] = mapped_column(Date, default=None)
     terms: Mapped[str] = mapped_column(Text, default='')
+    purchase_price: Mapped[int | None] = mapped_column(Integer)
+    completeness: Mapped[str] = mapped_column(String(16), default='PARTIAL')
+    started_on: Mapped[date | None] = mapped_column(Date)
+    renewal_on: Mapped[date | None] = mapped_column(Date)
+    purchase_platform: Mapped[str] = mapped_column(String(25), default='UNKNOWN')
+    cancellation_status: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
+    subscription_source: Mapped[str] = mapped_column(Text, default='')
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
@@ -106,6 +113,9 @@ class Payment(Base):
     status: Mapped[str] = mapped_column(String(15), default='QUEUED')
     amount: Mapped[int] = mapped_column(Integer)
     actual_amount: Mapped[int | None] = mapped_column(Integer)
+    checkout_session_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    receipt_id: Mapped[str | None] = mapped_column(String(255), unique=True)
+    subscription_id: Mapped[str | None] = mapped_column(String(255))
     offer_revision: Mapped[int] = mapped_column(Integer)
     reference: Mapped[str] = mapped_column(String(36), unique=True)
     evidence: Mapped[str] = mapped_column(Text, default='')

@@ -75,8 +75,13 @@ class Workspace:
 
     def latest_inspections(self):
         with self.db.read() as session:
-            latest = select(func.max(InspectionRecord.id).label('id')).group_by(InspectionRecord.account_id).subquery()
-            rows = session.scalars(select(InspectionRecord).join(latest, latest.c.id == InspectionRecord.id))
+            ranked = select(TaskRecord.id, func.row_number().over(
+                partition_by=TaskRecord.account_id,
+                order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())
+            ).label('rank')).where(TaskRecord.kind == 'CHECK_OFFER').subquery()
+            rows = session.scalars(select(InspectionRecord).join(
+                TaskRecord, TaskRecord.id == InspectionRecord.task_id).join(ranked, ranked.c.id == TaskRecord.id)
+                .where(ranked.c.rank == 1, TaskRecord.status == 'SUCCESS'))
             return {record.account_id: record for record in rows}
 
     def activities(self, limit=250):
@@ -451,7 +456,15 @@ class Workspace:
             account = get(session, Account, payment.account_id)
             if observed_email is not None and (account.demo or observed_email != account.email):
                 raise WorkflowError('Email đã đối chiếu không khớp tài khoản Live.')
-            transition(account, targets[result.outcome])
+            if result.receipt_id:
+                other = session.scalar(select(Payment.id).where(Payment.receipt_id == result.receipt_id,
+                                                                Payment.id != payment.id))
+                if other is not None:
+                    raise WorkflowError('Biên nhận đã được dùng cho giao dịch khác.')
+                payment.receipt_id = result.receipt_id
+                payment.subscription_id = result.subscription_id
+            if account.state != targets[result.outcome]:
+                transition(account, targets[result.outcome])
             payment.status = 'UNKNOWN' if result.outcome == 'REVIEW' else result.outcome
             payment.evidence, payment.actual_amount, payment.reconciled_at = evidence, actual, utc_now()
             session.add(PaymentReview(payment_id=payment.id, outcome=result.outcome, evidence=evidence, amount=actual))

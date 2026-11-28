@@ -216,6 +216,8 @@ class TaskManager(QObject):
                     if observation.identity_level == 'MASKED_EMAIL'
                     else 'Đã đọc dữ liệu tài khoản từ nguồn tích hợp.'
                 )
+                if observation.completeness == 'PARTIAL':
+                    detail += ' Kết quả một phần.'
                 return 'SUCCESS', detail, observation
             if account.state not in {State.PENDING, State.PAYMENT_FAILED}:
                 raise WorkflowError('Ưu đãi đã gắn với quy trình thanh toán.')

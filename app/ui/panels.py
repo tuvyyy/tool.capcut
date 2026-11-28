@@ -10,6 +10,7 @@ from app.services.tasks import TaskStore
 from app.ui.common import (RowsModel, button, cancellation_label, choices, date_text, label, money, numeric, quote_money,
                            row, status, task_status, time_text)
 from app.ui.offers import edit_offer
+from app.ui.payments import prepare_stripe_test
 from app.ui.subscriptions import review_renewal, subscription_actions
 
 
@@ -148,12 +149,17 @@ class Drawer(QScrollArea):
         layout.addWidget(label(f'#{account.id} · {status(account.state)} · {account.platform}', 'muted', True))
         if item.inspection:
             read = item.inspection
-            observed_price = read.offer_price if read.offer_price is not None else read.original_price
+            observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
             read_prices = ' / '.join(quote_money(price, read.currency) for price in
                                      (read.original_price, observed_price, read.renewal_price))
             layout.addWidget(label(f'{read.plan} · {read.platform} · {time_text(read.checked_at, True)}', 'sectionTitle', True))
             layout.addWidget(label(
                 f'Phiên: {status(read.session_status)} · Xác minh danh tính: {status(read.identity_level)}',
+                'muted', True))
+            layout.addWidget(label(
+                f'Dữ liệu {read.completeness} · Bắt đầu {date_text(read.started_on)}'
+                f' · Gia hạn tiếp theo {date_text(read.renewal_on)}'
+                f' · Nền tảng mua {read.purchase_platform} · Trạng thái hủy {read.cancellation_status}',
                 'muted', True))
             if read.observed_identity or read.observed_name or read.account_uid:
                 identity_bits = [bit for bit in (
@@ -221,6 +227,9 @@ class Drawer(QScrollArea):
         if cancellation_label(account) != '—' and not account.archived:
             layout.addWidget(button('Ghi tình trạng / ngày gia hạn', lambda: review_renewal(window, account)))
         if payment and payment.status == 'QUEUED':
+            if account.demo:
+                layout.addWidget(button('Đọc checkout Stripe test', lambda: window.run(
+                    lambda: prepare_stripe_test(window, item))))
             layout.addWidget(button('Bỏ mục checkout đang chờ', lambda: window.run(
                 lambda: window.workspace.remove_queued(payment.id), 'Đã bỏ mục đang chờ.')))
         layout.addWidget(label('Lịch sử giao dịch', 'sectionTitle'))

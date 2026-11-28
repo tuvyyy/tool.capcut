@@ -6,6 +6,7 @@ from sqlalchemy import func, insert, select, update
 from app.core.security import redact
 from app.models import Account, InspectionRecord, TaskRecord, utc_now
 from app.services.workspace import log
+from app.providers.inspection_provider import VerificationRequired
 
 
 WAITING = ('QUEUED', 'PAUSED')
@@ -86,12 +87,19 @@ class TaskStore:
             if status == 'SUCCESS' and task.kind == 'CHECK_OFFER' and account and not account.demo and inspection is None:
                 status, detail = 'FAILED', 'Tác vụ chưa trả về kết quả đọc dữ liệu.'
             if status == 'SUCCESS' and inspection is not None:
+                try:
+                    if account is None:
+                        raise ValueError('Account removed')
+                    inspection = inspection.checked(account.email, expected_uid=account.capcut_uid)
+                except (ValueError, VerificationRequired):
+                    status, detail = 'VERIFICATION_REQUIRED', 'Dữ liệu đọc không khớp tài khoản tại thời điểm lưu.'
+            if status == 'SUCCESS' and inspection is not None:
                 if not account or account.archived or account.demo or account.email != inspection.email:
                     status, detail = 'VERIFICATION_REQUIRED', 'Tài khoản đã thay đổi trước khi lưu dữ liệu đọc.'
                 elif account.capcut_uid and inspection.account_uid and account.capcut_uid != inspection.account_uid:
                     status, detail = 'VERIFICATION_REQUIRED', 'ID tài khoản CapCut không khớp hồ sơ đã liên kết.'
                 else:
-                    if inspection.account_uid and not account.capcut_uid and inspection.identity_level in {'EXACT', 'MASKED_EMAIL'}:
+                    if inspection.account_uid and not account.capcut_uid and inspection.identity_level == 'EXACT':
                         account.capcut_uid = inspection.account_uid
                     session.add(InspectionRecord(
                         account_id=account_id, task_id=identifier, membership=inspection.membership, plan=inspection.plan.strip(),
@@ -101,7 +109,11 @@ class TaskStore:
                         renewal_status=inspection.renewal_status, session_status=inspection.session_status,
                         identity_level=inspection.identity_level, observed_identity=inspection.observed_identity,
                         observed_name=inspection.observed_name, account_uid=inspection.account_uid,
-                        price_scope=inspection.price_scope, expires_on=inspection.expires_on, terms=inspection.terms))
+                        price_scope=inspection.price_scope, expires_on=inspection.expires_on, terms=inspection.terms,
+                        purchase_price=inspection.purchase_price, completeness=inspection.completeness,
+                        started_on=inspection.started_on, renewal_on=inspection.renewal_on,
+                        purchase_platform=inspection.purchase_platform, cancellation_status=inspection.cancellation_status,
+                        subscription_source=inspection.subscription_source))
             task.status, task.detail, task.updated_at = status, detail, utc_now()
             log(session, 'Tác vụ', detail, 'INFO' if status == 'SUCCESS' else 'WARNING',
                 account_id=account_id, worker_id=worker_id, task_id=identifier)

@@ -1,11 +1,44 @@
 from PySide6.QtWidgets import QCheckBox
+import os
 
 from app.core.offer_check import offer_payment_block
 from app.core.quote import FOREIGN_QUOTE, VND, parse_quote_price
 from app.core.state_machine import Platform, State, WorkflowError
 from app.providers.base_provider import PaymentResult
 from app.providers.mock_provider import MockPaymentProvider
+from app.providers.stripe_test_provider import StripeTestProvider
+from app.services.checkout_engine import CheckoutEngine
 from app.ui.common import Form, choices, field, money
+
+
+def stripe_test_provider():
+    key = os.environ.get('ACCRE_STRIPE_TEST_KEY', '')
+    if not key:
+        raise WorkflowError('Thiết lập ACCRE_STRIPE_TEST_KEY bằng khóa test của merchant thử nghiệm.')
+    return StripeTestProvider(key)
+
+
+def prepare_stripe_test(window, item):
+    payment, account = item.payment, item.account
+    if not account.demo or not payment or payment.status != 'QUEUED':
+        raise WorkflowError('Chọn giao dịch mô phỏng đang chờ checkout.')
+    provider = stripe_test_provider()
+    form = Form(window, 'Đọc checkout Stripe test',
+                f'{account.email} · {account.plan}\nTham chiếu {payment.reference}')
+    identifier = field(placeholder='cs_test_...')
+    approval = QCheckBox('Phê duyệt giữ ngân sách nếu báo giá cuối khớp giao dịch đã chọn')
+    form.fields.addRow('Checkout Session', identifier)
+    form.fields.addRow(approval)
+
+    def prepare():
+        if not approval.isChecked():
+            raise WorkflowError('Cần phê duyệt giữ ngân sách thử nghiệm.')
+        session_id = identifier.text().strip()
+        engine = CheckoutEngine(window.workspace, provider)
+        window.background(lambda: engine.prepare(payment.id, session_id, True),
+                          lambda _: window.saved('Đã đọc checkout và giữ ngân sách thử nghiệm.'))
+
+    form.show_for(prepare, 'Đọc và giữ ngân sách')
 
 
 def open_checkout(window, item):
@@ -78,6 +111,12 @@ def reconcile(window, item):
     payment, account = item.payment, item.account
     if not payment or payment.status not in {'PROCESSING', 'UNKNOWN'}:
         window.notice('Tài khoản chưa có giao dịch cần đối soát.', True)
+        return
+    if account.demo and payment.checkout_session_id:
+        provider = stripe_test_provider()
+        engine = CheckoutEngine(window.workspace, provider)
+        window.background(lambda: engine.reconcile(payment.id),
+                          lambda outcome: window.saved(f'Stripe test · {outcome}'))
         return
     options = [('PAID', 'Đã xác minh thanh toán'), ('FAILED', 'Đã xác nhận không phát sinh giao dịch')]
     if account.state == State.PAYMENT_PENDING:

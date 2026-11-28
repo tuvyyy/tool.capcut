@@ -54,6 +54,8 @@ def build_rows(accounts, payments, tasks, inspections=None):
         payment = payments.get(account.id)
         pay_status = payment.status if payment is not None else '—'
         task = tasks.get(account.id)
+        if task and task[1] == 'CHECK_OFFER' and task[0] != 'SUCCESS':
+            result = None
         cancellation = cancellation_label(account)
         attention = cancellation in {'Cần xác minh', 'Đang bật', 'Chưa rõ'} or pay_status in RECONCILE or account.state in FAILURES
         checked = max(filter(None, (account.checked_at, account.offer_checked_at, account.renewal_checked_at)), default=None)
@@ -68,15 +70,15 @@ def build_rows(accounts, payments, tasks, inspections=None):
         identity_display = '—' if account.demo else 'UNKNOWN'
         if not account.demo:
             subscription = 'Chưa xác minh'
-            price = renewal = checked = None
+            price = renewal = checked = expires = None
             if result:
                 check = ('Có ưu đãi' if result.promotion == 'FOUND' else
                          'Không có ưu đãi' if result.promotion == 'ABSENT' else 'UNKNOWN')
-                subscription = ('Pro' if result.membership == 'PRO' else
-                                'Miễn phí' if result.membership == 'FREE' else 'UNKNOWN')
-                observed_price = result.offer_price if result.offer_price is not None else result.original_price
+                subscription = {'FREE': 'Miễn phí', 'PRO': 'Pro', 'STANDARD': 'Standard',
+                                'TEAMS': 'Teams', 'ULTRA': 'Ultra'}.get(result.membership, 'UNKNOWN')
+                observed_price = result.purchase_price if result.purchase_price is not None else result.offer_price
                 price, renewal, currency, checked = observed_price, result.renewal_price, result.currency, result.checked_at
-                expires = result.expires_on or account.expires_on
+                expires = result.expires_on
                 plan_name = result.plan or 'UNKNOWN'
                 currency_display = result.currency or 'UNKNOWN'
                 period_display = PERIODS.get(result.period, 'UNKNOWN') if result.period else 'UNKNOWN'

@@ -32,6 +32,7 @@ STEP_NAMES = (
 LABELS = {
     "free": "FREE", "capcut free": "FREE", "miễn phí": "FREE", "capcut miễn phí": "FREE",
     "pro": "PRO", "capcut pro": "PRO",
+    "standard": "STANDARD", "capcut standard": "STANDARD",
     "ultra": "ULTRA", "capcut ultra": "ULTRA",
     "teams": "TEAMS", "capcut teams": "TEAMS",
 }
@@ -137,6 +138,39 @@ CAPCUT_MODAL_SNAPSHOT = """() => {
         plans,
     };
 }"""
+
+
+SUBSCRIPTION_SNAPSHOT = """root => {
+    const visible = el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
+        [...el.getClientRects()].some(r => r.width > 0 && r.height > 0);
+    const labels = {
+        'start date': 'started_on', 'ngày bắt đầu': 'started_on',
+        'expiration date': 'expires_on', 'expiry date': 'expires_on', 'ngày hết hạn': 'expires_on',
+        'next renewal date': 'renewal_on', 'ngày gia hạn tiếp theo': 'renewal_on',
+        'auto-renewal': 'renewal_status', 'tự động gia hạn': 'renewal_status',
+        'purchase platform': 'purchase_platform', 'nền tảng mua': 'purchase_platform',
+        'cancellation status': 'cancellation_status', 'trạng thái hủy': 'cancellation_status'
+    };
+    const observations = {};
+    for (const label of root.querySelectorAll('dt, tr > th:first-child, tr > td:first-child')) {
+        const key = labels[(label.innerText || '').trim().toLowerCase()];
+        const value = label.nextElementSibling;
+        if (key && value && visible(label) && visible(value)) {
+            (observations[key] ||= []).push(value.innerText.trim());
+        }
+    }
+    return Object.fromEntries(Object.entries(observations).filter(([, v]) => v.length === 1)
+        .map(([k, v]) => [k, v[0]]));
+}"""
+
+
+def read_subscription_dom(root):
+    """The caller supplies the current subscription panel, excluding offered plans."""
+    values = root.evaluate(SUBSCRIPTION_SNAPSHOT)
+    renewal = {'on': 'ON', 'off': 'OFF', 'đang bật': 'ON', 'đã tắt': 'OFF'}
+    values['renewal_status'] = renewal.get(str(values.get('renewal_status', '')).casefold(), 'UNKNOWN')
+    values['source'] = 'CapCut current subscription DOM'
+    return values
 
 
 def empty_steps():
@@ -395,7 +429,7 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     if checkpoint:
         checkpoint()
     # Read membership from menu signal, then open read-only Subscription modal to verify Current plan & prices
-    menu_tier = "FREE" if menu.get("not_vip") else ("PRO" if menu.get("vip") else None)
+    menu_tier = "FREE" if menu.get("not_vip") else None
     modal_data = None
     modal_error = None
     try:
@@ -418,12 +452,12 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     tier = menu_tier
     plans = (modal_data or {}).get("plans") or []
     current_plan = next(
-        (plan for plan in plans if plan.get("action_muted") or (plan.get("action_text") or "").casefold() == "current plan"),
+        (plan for plan in plans if (plan.get("action_text") or "").casefold() in {"current plan", "g?i hi?n t?i"}),
         None,
     )
     if current_plan and current_plan.get("title"):
         plan_label = current_plan["title"]
-        tier = LABELS.get(plan_label.casefold(), tier)
+        tier = LABELS.get(plan_label.casefold())
     elif menu_tier == "FREE":
         plan_label = "Free"
 
@@ -441,7 +475,7 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         offer_or_purchase = pro_plan.get("price")
         billing_cycle = pro_plan.get("price_suffix")
         helper = pro_plan.get("helper")
-        renewal = parse_renewal_price(helper) or original
+        renewal = parse_renewal_price(helper)
         currency = infer_currency(offer_or_purchase, original, helper)
         if original:
             prices["original"] = original
@@ -470,6 +504,12 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         steps["PRICE_READ"] = "FAILED"
         if modal_error:
             details["price_error"] = modal_error
+
+    # Read only explicitly marked current subscription details. Offered product
+    # cards are excluded from this observation.
+    current_details = page.locator('.subscriptionModal-wrapper .subscription-details')
+    if current_details.count() == 1 and current_details.is_visible():
+        details['subscription'] = read_subscription_dom(current_details)
 
     if read_uid:
         uid = read_capcut_account_uid(page, min(timeout_ms, 8_000), checkpoint=checkpoint)
@@ -577,7 +617,7 @@ def fixture_handler():
             elif not signed_in:
                 body = '<main id="login">Sign in</main>'
             else:
-                label = {"/pro": "CapCut Pro", "/free": "Free", "/unknown": "Standard"}.get(self.path)
+                label = {"/pro": "CapCut Pro", "/free": "Free", "/unknown": "Unrecognized plan"}.get(self.path)
                 body = '<main><div id="identity">checker@example.test</div>'
                 if label:
                     body += (
@@ -609,7 +649,7 @@ def self_test(playwright):
          {"status": "PARTIAL", "tier": "FREE", "prices": {}, "price_status": "NOT_VISIBLE"}),
         ("partially_visible_prices", "/pro", {"price.renewal": "#renewal", "price.offer": "#offer"}, expected,
          {"status": "PARTIAL", "tier": "PRO", "prices": {"renewal": "$19.99 / month"}, "price_status": "PARTIAL"}),
-        ("unknown_plan", "/unknown", {}, expected, {"status": "PARTIAL", "tier": None, "plan_label": "Standard"}),
+        ("unknown_plan", "/unknown", {}, expected, {"status": "PARTIAL", "tier": None, "plan_label": "Unrecognized plan"}),
         ("missing_plan", "/missing", {}, expected, {"status": "PARTIAL", "tier": None, "plan_label": None}),
         ("identity_mismatch", "/pro", {}, "different@example.test",
          {"status": "IDENTITY_MISMATCH", "identity": None, "prices": {}}),

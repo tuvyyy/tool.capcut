@@ -118,9 +118,11 @@ class InspectionBatchTests(unittest.TestCase):
 
                 self.assertTrue(manager.start(workspace, [a.id for a in accounts.values()], 'CHECK_OFFER', 2, 30))
                 self.assertTrue(wait_for(lambda: not manager.busy, 55))
-                self.assertEqual(manager.snapshot()[2], {'SUCCESS': 2, 'FAILED': 1, 'VERIFICATION_REQUIRED': 1})
+                self.assertEqual(manager.snapshot()[2], {'SUCCESS': 3, 'VERIFICATION_REQUIRED': 1})
                 latest = workspace.latest_inspections()
-                self.assertEqual(set(latest), {accounts['one'].id, accounts['retry'].id})
+                self.assertEqual(set(latest), {accounts['one'].id, accounts['retry'].id, accounts['broken'].id})
+                self.assertIsNone(latest[accounts['broken'].id].renewal_price)
+                self.assertEqual(latest[accounts['broken'].id].completeness, 'PARTIAL')
                 self.assertEqual(latest[accounts['retry'].id].promotion, 'ABSENT')
                 self.assertIsNone(latest[accounts['retry'].id].offer_price)
                 self.assertEqual((server.requests['one'], server.requests['retry'], server.requests['needs']), (2, 2, 1))

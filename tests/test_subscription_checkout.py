@@ -1,0 +1,287 @@
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+from sqlalchemy import select
+
+from app.core.state_machine import State, WorkflowError
+from app.database import Database
+from app.database.storage import V8_INSPECTION_COLUMNS, connection, integrity, migrate_schema
+from app.models import Payment
+from app.providers.capcut_live_provider import map_checker_output
+from app.providers.inspection_provider import VerificationRequired
+from app.providers.mock_provider import MockOfferProvider
+from app.providers.stripe_test_provider import StripeTestProvider
+from app.providers.subscription_provider import parse_subscription_fields
+from tools.background_account_checker import read_subscription_dom
+from app.services.checkout_engine import CheckoutEngine
+from app.services.subscription_engine import SubscriptionEngine
+from app.services.tasks import TaskStore
+from app.services.workspace import Workspace
+
+
+class SubscriptionCheckoutTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = Database(self.root / 'fixture.sqlite3')
+        self.addCleanup(self.db.engine.dispose)
+        self.workspace = Workspace(self.db, True)
+        self.workspace.add_accounts([('checkout@demo.example', '')], True)
+        self.account = self.workspace.accounts(True)[0]
+        self.workspace.refresh_offer(self.account.id, MockOfferProvider())
+        self.workspace.save_settings(500000, 500000, 300000, 5, 1, 7, 'Light')
+        self.payment_id = self.workspace.enqueue(self.account.id)
+        self.payment = self.workspace.payment_history(self.account.id)[0]
+        self.now = datetime.now(timezone.utc)
+        self.session = {
+            'id': 'cs_test_fixture', 'livemode': False, 'mode': 'subscription', 'status': 'open',
+            'payment_status': 'unpaid', 'currency': 'vnd', 'amount_total': 22000,
+            'amount_subtotal': 222000, 'total_details': {'amount_discount': 200000, 'amount_shipping': 0},
+            'discounts': [{'coupon': {'duration': 'once'}}],
+            'expires_at': int((self.now + timedelta(hours=1)).timestamp()),
+            'customer_email': self.account.email, 'customer': 'cus_fixture', 'subscription': 'sub_fixture',
+            'metadata': {'accre_reference': self.payment.reference, 'accre_plan': 'CapCut Pro'},
+            'line_items': {'has_more': False, 'data': [{'quantity': 1, 'price': {
+                'currency': 'vnd', 'unit_amount': 222000,
+                'product': {'name': 'CapCut Pro'}, 'recurring': {'interval': 'month', 'interval_count': 1},
+                'tax_behavior': 'inclusive'}}]},
+        }
+        self.invoice = {'id': 'in_fixture', 'livemode': False, 'status': 'paid', 'amount_paid': 22000,
+                        'currency': 'vnd', 'subscription': 'sub_fixture', 'customer': 'cus_fixture'}
+        self.subscription = {'id': 'sub_fixture', 'livemode': False, 'status': 'active',
+                             'cancel_at_period_end': False,
+                             'current_period_start': int(self.now.timestamp()),
+                             'current_period_end': int((self.now + timedelta(days=30)).timestamp()),
+                             'metadata': dict(self.session['metadata'], accre_email=self.account.email)}
+        self.provider = StripeTestProvider('sk_test_fixture')
+        self.requests = []
+
+        def request(path, fields=None, idempotency_key=None):
+            self.requests.append((path, fields, idempotency_key))
+            if path.startswith('checkout/'):
+                return self.session
+            if path.startswith('invoices/'):
+                return self.invoice
+            if fields:
+                return dict(self.subscription, cancel_at_period_end=True)
+            return self.subscription
+
+        patcher = patch.object(self.provider, '_request', side_effect=request)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine = CheckoutEngine(self.workspace, self.provider)
+
+    def paid(self):
+        self.engine.prepare(self.payment_id, 'cs_test_fixture', True)
+        self.session.update(status='complete', payment_status='paid', invoice='in_fixture')
+        self.assertEqual(self.engine.reconcile(self.payment_id), 'PAID')
+
+    def test_final_quote_approval_price_currency_plan_expiry_and_budget(self):
+        quote = self.provider.quote('cs_test_fixture')
+        with self.assertRaises(WorkflowError):
+            self.engine.prepare(self.payment_id, quote.session_id)
+        for changes in ({'scope': 'MODAL_DISPLAY'}, {'total': 23000}, {'currency': 'USD'},
+                        {'plan': 'Ultra'}, {'email': 'other@demo.example'},
+                        {'expires_at': self.now - timedelta(seconds=1)}):
+            with self.subTest(changes=changes), self.assertRaises(WorkflowError):
+                replace(quote, **changes).checked(self.workspace.account(self.account.id), self.payment)
+        self.workspace.save_settings(1, 1, 1, 5, 1, 7, 'Light')
+        with self.assertRaises(WorkflowError):
+            self.engine.prepare(self.payment_id, quote.session_id, True)
+        self.assertEqual(self.workspace.payment_history(self.account.id)[0].status, 'QUEUED')
+
+    def test_recurring_discount_and_wrong_product_require_another_quote(self):
+        self.session['discounts'][0]['coupon']['duration'] = 'forever'
+        with self.assertRaises(WorkflowError):
+            self.provider.quote('cs_test_fixture')
+        self.session['discounts'][0]['coupon']['duration'] = 'once'
+        self.session['line_items']['data'][0]['price']['product']['name'] = 'Ultra'
+        with self.assertRaises(WorkflowError):
+            self.provider.quote('cs_test_fixture')
+
+    def test_unknown_repeated_reconciliation_recovery_and_receipt(self):
+        self.engine.prepare(self.payment_id, 'cs_test_fixture', True)
+        self.assertEqual(self.workspace.recover(), 1)
+        self.assertEqual(self.engine.reconcile(self.payment_id), 'UNKNOWN')
+        self.assertEqual(self.engine.reconcile(self.payment_id), 'UNKNOWN')
+        self.session.update(status='complete', payment_status='paid', invoice='in_fixture')
+        self.invoice['amount_paid'] = 1
+        self.assertEqual(self.engine.reconcile(self.payment_id), 'UNKNOWN')
+        self.invoice['amount_paid'] = 22000
+        self.assertEqual(self.engine.reconcile(self.payment_id), 'PAID')
+        saved = self.workspace.payment_history(self.account.id)[0]
+        self.assertEqual((saved.receipt_id, saved.actual_amount), ('in_fixture', 22000))
+        with self.assertRaises(WorkflowError):
+            self.engine.prepare(self.payment_id, 'cs_test_fixture', True)
+
+    def test_network_failure_retains_hold_and_no_write_retry(self):
+        self.engine.prepare(self.payment_id, 'cs_test_fixture', True)
+        with patch.object(self.provider, 'receipt', side_effect=ConnectionError):
+            self.assertEqual(self.engine.reconcile(self.payment_id), 'UNKNOWN')
+        self.assertTrue(self.workspace.queue_block(True))
+        self.assertEqual(self.workspace.payment_history(self.account.id)[0].status, 'UNKNOWN')
+
+    def test_subscription_read_request_and_verification_are_independent(self):
+        self.paid()
+        engine = SubscriptionEngine(self.workspace, self.provider)
+        engine.verify_active(self.account.id, 'sub_fixture')
+        self.assertEqual(self.workspace.account(self.account.id).state, State.PRO_VERIFIED)
+        with self.assertRaises(WorkflowError):
+            engine.disable_renewal(self.account.id, 'sub_fixture', approved_email='wrong@demo.example')
+        self.assertEqual(engine.disable_renewal(self.account.id, 'sub_fixture', approved_email=self.account.email), 'PENDING')
+        with self.assertRaises(WorkflowError):
+            engine.verify_cancellation(self.account.id, 'sub_fixture')
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_PENDING)
+        self.subscription['cancel_at_period_end'] = True
+        engine.verify_cancellation(self.account.id, 'sub_fixture')
+        saved = self.workspace.account(self.account.id)
+        self.assertEqual((saved.state, saved.renewal_status), (State.CANCEL_VERIFIED, 'OFF'))
+        self.assertIsNotNone(saved.expires_on)
+        self.assertEqual(len([r for r in self.requests if r[1]]), 1)
+
+    def test_cancellation_network_error_is_unknown_and_can_be_read_back(self):
+        self.paid()
+        engine = SubscriptionEngine(self.workspace, self.provider)
+        engine.verify_active(self.account.id, 'sub_fixture')
+        with patch.object(self.provider, 'disable_renewal', side_effect=ConnectionError):
+            engine.disable_renewal(self.account.id, 'sub_fixture', approved_email=self.account.email)
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_UNKNOWN)
+        self.subscription['cancel_at_period_end'] = True
+        engine.verify_cancellation(self.account.id, 'sub_fixture')
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_VERIFIED)
+
+    def test_live_credentials_and_accounts_are_rejected(self):
+        with self.assertRaises(WorkflowError):
+            StripeTestProvider('sk_live_fixture')
+        account = self.workspace.account(self.account.id)
+        account.demo = False
+        with self.assertRaises(WorkflowError):
+            self.provider.quote('cs_test_fixture').checked(account, self.payment)
+
+    def test_test_transport_rejects_live_response_and_preserves_idempotency(self):
+        from io import BytesIO
+        provider = StripeTestProvider('sk_test_transport_fixture')
+        with patch('app.providers.stripe_test_provider.urlopen', return_value=BytesIO(b'{"livemode":false}')) as send:
+            provider._request('subscriptions/sub_fixture', {'cancel_at_period_end': 'true'}, 'stable-reference')
+            request = send.call_args.args[0]
+            self.assertEqual(request.get_method(), 'POST')
+            self.assertEqual(request.headers['Idempotency-key'], 'stable-reference')
+            self.assertEqual(request.data, b'cancel_at_period_end=true')
+            self.assertEqual(send.call_count, 1)
+        with patch('app.providers.stripe_test_provider.urlopen', return_value=BytesIO(b'{"livemode":true}')):
+            with self.assertRaises(WorkflowError):
+                provider._request('subscriptions/sub_fixture')
+
+    def test_duplicate_receipt_is_rejected_atomically(self):
+        self.engine.prepare(self.payment_id, 'cs_test_fixture', True)
+        with self.db.write() as session:
+            session.add(Payment(account_id=self.account.id, status='FAILED', amount=1, demo=True,
+                                offer_revision=0, reference='other-fixture-ref', receipt_id='in_fixture'))
+        self.session.update(status='complete', payment_status='paid', invoice='in_fixture')
+        with self.assertRaises(WorkflowError):
+            self.engine.reconcile(self.payment_id)
+        self.assertEqual(self.workspace.payment_history(self.account.id)[-1].status, 'PROCESSING')
+
+    def test_subscription_labels_hidden_values_and_ambiguous_dates(self):
+        with sync_playwright() as p:
+            with p.chromium.launch(headless=True) as browser:
+                page = browser.new_page()
+                page.set_content('<main><dl><dt>Expiration date</dt><dd>2027-01-02</dd>'
+                                 '<dt>Auto-renewal</dt><dd>off</dd>'
+                                 '<dt>Start date</dt><dd hidden>2026-01-01</dd></dl></main>')
+                values = read_subscription_dom(page.locator('main'))
+        fields = parse_subscription_fields(values)
+        self.assertEqual(fields['expires_on'].isoformat(), '2027-01-02')
+        self.assertEqual(values['renewal_status'], 'OFF')
+        self.assertIsNone(fields['started_on'])
+        self.assertIsNone(parse_subscription_fields({'expires_on': '01/02/2027'})['expires_on'])
+
+    def test_capcut_dom_preserves_current_ultra_and_missing_renewal(self):
+        from tools.background_account_checker import empty_steps, read_capcut_account_ui
+
+        html = '''<button class="user-avatar">Account</button>
+          <div class="detail-item email">a@example.org</div>
+          <button class="credit-section">Subscription</button>
+          <div class="subscriptionModal-wrapper">
+            <section class="subscriptionProductSection">
+              <h2 class="subscriptionProductSection-title">Pro</h2>
+              <div class="subscriptionProductSection-originPrice">100 VND</div>
+              <div class="subscriptionProductSection-price">10 VND</div>
+              <div class="subscriptionProductSection-priceSuffix">/month</div>
+              <button class="subscriptionProductSection-actionMuted">Unavailable</button>
+            </section>
+            <section class="subscriptionProductSection">
+              <h2 class="subscriptionProductSection-title">Ultra</h2>
+              <div class="subscriptionProductSection-actionText">Current plan</div>
+            </section>
+          </div>'''
+        with sync_playwright() as p:
+            with p.chromium.launch(headless=True) as browser:
+                page = browser.new_page()
+                page.route('http://127.0.0.1:12345/**', lambda route: route.fulfill(body=html, content_type='text/html'))
+                raw = read_capcut_account_ui(page, 'http://127.0.0.1:12345/account', 'a@example.org',
+                                             2000, empty_steps())
+        self.assertEqual(raw['tier'], 'ULTRA')
+        self.assertNotIn('renewal', raw['prices'])
+
+    def test_mapper_preserves_tiers_partial_prices_and_uid(self):
+        account = SimpleNamespace(email='a@example.org', capcut_uid='')
+        raw = dict(status='PARTIAL', authenticated=True, identity=account.email, identity_match_type='EXACT',
+                   tier='ULTRA', plan_label='Ultra', price_source='account_upgrade_modal',
+                   prices={'original': '100 VND', 'offer': '10 VND', 'billing_cycle': '/month'})
+        inspection = map_checker_output(account, raw)
+        self.assertEqual((inspection.membership, inspection.promotion, inspection.completeness), ('ULTRA', 'FOUND', 'PARTIAL'))
+        self.assertEqual(inspection.price_scope, 'MODAL_DISPLAY')
+        self.assertIsNone(inspection.renewal_price)
+        for tier in ('PRO', 'TEAMS', 'STANDARD', 'FREE'):
+            mapped = map_checker_output(account, dict(raw, tier=tier, prices={}))
+            self.assertEqual(mapped.membership, tier)
+            self.assertEqual(mapped.promotion, 'UNKNOWN')
+        account.capcut_uid = 'uid1234'
+        with self.assertRaises(VerificationRequired):
+            map_checker_output(account, raw)
+
+    def test_failed_latest_read_hides_old_result_preserves_history(self):
+        self.workspace = Workspace(self.db, False)
+        self.workspace.add_accounts([('live@example.org', '')])
+        account = self.workspace.accounts(False)[0]
+        store = TaskStore(self.workspace)
+        task = store.prepare([account.id], 'CHECK_OFFER')[0][0]
+        inspection = map_checker_output(account, dict(status='PARTIAL', authenticated=True,
+            identity=account.email, identity_match_type='EXACT', tier='FREE', plan_label='Free'))
+        store.finished(task, account.id, 'W01', 'SUCCESS', 'Fixture read', inspection)
+        self.assertIn(account.id, self.workspace.latest_inspections())
+        task2 = store.prepare([account.id], 'CHECK_OFFER')[0][0]
+        store.finished(task2, account.id, 'W01', 'FAILED', 'Connection lost')
+        self.assertNotIn(account.id, self.workspace.latest_inspections())
+        with self.db.read() as session:
+            from app.models import InspectionRecord
+            self.assertEqual(len(list(session.scalars(select(InspectionRecord)))), 1)
+
+    def test_real_v7_migration_preserves_rows_and_null_receipts(self):
+        path = self.root / 'old.sqlite3'
+        with connection(path) as db, db:
+            db.execute('CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT, capcut_uid TEXT)')
+            db.execute("INSERT INTO accounts VALUES(7,'old@example.test','uid1234')")
+            db.execute('CREATE TABLE payments(id INTEGER PRIMARY KEY, amount INTEGER)')
+            db.execute('INSERT INTO payments VALUES(9,22000)')
+            db.execute('CREATE TABLE account_inspections(id INTEGER PRIMARY KEY, membership TEXT)')
+            db.execute("INSERT INTO account_inspections VALUES(4,'PRO')")
+            db.execute('PRAGMA user_version=7')
+        migrate_schema(path)
+        migrate_schema(path)
+        with connection(path, True) as db:
+            integrity(db)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('SELECT id,email,capcut_uid FROM accounts').fetchone(), (7,'old@example.test','uid1234'))
+            self.assertEqual(db.execute('SELECT id,amount,receipt_id FROM payments').fetchone(), (9,22000,None))
+            self.assertTrue(set(V8_INSPECTION_COLUMNS).issubset({r[1] for r in db.execute('PRAGMA table_info(account_inspections)')}))
+        self.assertTrue(list((self.root / 'backups').glob('before-schema-v8-*.sqlite3')))

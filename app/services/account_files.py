@@ -19,7 +19,9 @@ HEADERS = ('Email', 'Trạng thái tài khoản', 'Gói', 'Trạng thái ưu đ�
            'Trạng thái phiên đọc', 'Free/Pro đọc được', 'Tên gói đọc được', 'Giá quan sát',
            'Giá gia hạn đọc được', 'Tiền tệ đọc được', 'Chu kỳ đọc được', 'Phạm vi giá',
            'Nguồn dữ liệu đọc', 'Xác minh danh tính', 'ID tài khoản CapCut',
-           'Hết hạn đọc được', 'Thời điểm đọc', 'Trạng thái tác vụ')
+           'Hết hạn đọc được', 'Thời điểm đọc', 'Trạng thái tác vụ', 'Mức đầy đủ', 'Bắt đầu đọc được',
+           'Gia hạn tiếp theo đọc được', 'Tự gia hạn đọc được', 'Nền tảng mua đọc được',
+           'Trạng thái hủy đọc được', 'Nguồn subscription')
 
 
 ALIASES = (
@@ -163,11 +165,13 @@ def read_accounts(path):
 
 
 def _report_row(account, inspection=None, task=None):
+    if task and task[1] == 'CHECK_OFFER' and task[0] != 'SUCCESS':
+        inspection = None
     cancelled = bool(account.cancel_verified_at and account.state in {State.CANCEL_VERIFIED, State.COMPLETED})
     currency = account.offer_currency
     if inspection is not None:
         insp_currency = inspection.currency
-        observed_price = inspection.offer_price if inspection.offer_price is not None else inspection.original_price
+        observed_price = inspection.purchase_price if inspection.purchase_price is not None else inspection.offer_price
         insp_fields = (
             inspection.session_status or 'UNKNOWN',
             inspection.membership or 'UNKNOWN',
@@ -194,7 +198,10 @@ def _report_row(account, inspection=None, task=None):
             'Đã xác minh' if cancelled else 'Chưa xác minh', redact(account.notes), account.platform,
             'Có' if account.demo else 'Không', redact(account.tags), currency, quote_amount(account.original_price, currency),
             account.offer_billing_period, redact(account.offer_terms), account.offer_origin, account.offer_checked_at,
-            *insp_fields, task_label)
+            *insp_fields, task_label,
+            *((inspection.completeness, inspection.started_on, inspection.renewal_on, inspection.renewal_status,
+               inspection.purchase_platform, inspection.cancellation_status, redact(inspection.subscription_source))
+              if inspection else ('UNKNOWN', None, None, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN')))
 
 
 def safe_csv(value):
