@@ -5,6 +5,7 @@ from tempfile import NamedTemporaryFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
+from openpyxl.utils import get_column_letter
 
 from app.core.quote import quote_amount
 from app.core.state_machine import State, WorkflowError
@@ -14,7 +15,11 @@ from app.core.security import normalize_email, redact, safe_text
 HEADERS = ('Email', 'Trạng thái tài khoản', 'Gói', 'Trạng thái ưu đãi', 'Giá ưu đãi',
            'Giá gia hạn', 'Ngày kích hoạt', 'Ngày hết hạn', 'Trạng thái quy trình',
            'Tắt gia hạn', 'Ghi chú', 'Nền tảng', 'Dữ liệu mẫu', 'Nhãn', 'Tiền tệ',
-           'Giá gốc', 'Chu kỳ thanh toán', 'Điều kiện ưu đãi', 'Nguồn ưu đãi', 'Ngày xác minh ưu đãi')
+           'Giá gốc', 'Chu kỳ thanh toán', 'Điều kiện ưu đãi', 'Nguồn ưu đãi', 'Ngày xác minh ưu đãi',
+           'Trạng thái phiên đọc', 'Free/Pro đọc được', 'Tên gói đọc được', 'Giá quan sát',
+           'Giá gia hạn đọc được', 'Tiền tệ đọc được', 'Chu kỳ đọc được', 'Phạm vi giá',
+           'Nguồn dữ liệu đọc', 'Xác minh danh tính', 'ID tài khoản CapCut',
+           'Hết hạn đọc được', 'Thời điểm đọc', 'Trạng thái tác vụ')
 
 
 ALIASES = (
@@ -157,14 +162,39 @@ def read_accounts(path):
     raise WorkflowError('Chọn tệp TXT, CSV hoặc XLSX.')
 
 
-def _report_row(account):
+def _report_row(account, inspection=None, task=None):
     cancelled = bool(account.cancel_verified_at and account.state in {State.CANCEL_VERIFIED, State.COMPLETED})
     currency = account.offer_currency
+    if inspection is not None:
+        insp_currency = inspection.currency
+        observed_price = inspection.offer_price if inspection.offer_price is not None else inspection.original_price
+        insp_fields = (
+            inspection.session_status or 'UNKNOWN',
+            inspection.membership or 'UNKNOWN',
+            inspection.plan or 'UNKNOWN',
+            quote_amount(observed_price, insp_currency) if insp_currency else None,
+            quote_amount(inspection.renewal_price, insp_currency) if insp_currency else None,
+            insp_currency or 'UNKNOWN',
+            inspection.period or 'UNKNOWN',
+            inspection.price_scope or 'UNKNOWN',
+            redact(inspection.source or 'UNKNOWN'),
+            inspection.identity_level or 'UNKNOWN',
+            inspection.account_uid or getattr(account, 'capcut_uid', '') or 'UNKNOWN',
+            inspection.expires_on,
+            inspection.checked_at,
+        )
+    else:
+        insp_fields = (
+            'UNKNOWN', 'UNKNOWN', 'UNKNOWN', None, None, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN',
+            'UNKNOWN', 'UNKNOWN', getattr(account, 'capcut_uid', '') or 'UNKNOWN', None, None,
+        )
+    task_label = task[0] if task else 'UNKNOWN'
     return (account.email, account.status, account.plan, account.offer_state, quote_amount(account.offer_price, currency),
             quote_amount(account.renewal_price, currency), account.activated_on, account.expires_on, account.state,
             'Đã xác minh' if cancelled else 'Chưa xác minh', redact(account.notes), account.platform,
             'Có' if account.demo else 'Không', redact(account.tags), currency, quote_amount(account.original_price, currency),
-            account.offer_billing_period, redact(account.offer_terms), account.offer_origin, account.offer_checked_at)
+            account.offer_billing_period, redact(account.offer_terms), account.offer_origin, account.offer_checked_at,
+            *insp_fields, task_label)
 
 
 def safe_csv(value):
@@ -173,11 +203,13 @@ def safe_csv(value):
     return value
 
 
-def write_accounts(path, accounts):
+def write_accounts(path, accounts, inspections=None, tasks=None):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in {'.txt', '.csv', '.xlsx'}:
         raise WorkflowError('Tên tệp phải kết thúc bằng .txt, .csv hoặc .xlsx.')
+    inspections = inspections or {}
+    tasks = tasks or {}
     with NamedTemporaryFile(dir=path.parent, prefix='.accre-', suffix=suffix, delete=False) as temp:
         temporary = Path(temp.name)
     try:
@@ -188,20 +220,21 @@ def write_accounts(path, accounts):
                 writer = csv.writer(stream)
                 writer.writerow(HEADERS)
                 for account in accounts:
-                    row = _report_row(account)
+                    row = _report_row(account, inspections.get(account.id), tasks.get(account.id))
                     writer.writerow([safe_csv(value) for value in row])
         else:
             workbook = Workbook(write_only=True)
             sheet = workbook.create_sheet('AccRe')
             sheet.freeze_panes = 'B2'
-            sheet.auto_filter.ref = f'A1:N{len(accounts) + 1}'
+            last_col = get_column_letter(len(HEADERS))
+            sheet.auto_filter.ref = f'A1:{last_col}{len(accounts) + 1}'
             sheet.column_dimensions['A'].width = 36
-            for column in 'BCDEFGHIJKLMN':
-                sheet.column_dimensions[column].width = 23
+            for col_idx in range(2, len(HEADERS) + 1):
+                sheet.column_dimensions[get_column_letter(col_idx)].width = 23
             sheet.append(HEADERS)
             for account in accounts:
                 cells = []
-                for value in _report_row(account):
+                for value in _report_row(account, inspections.get(account.id), tasks.get(account.id)):
                     cell = WriteOnlyCell(sheet, value)
                     if isinstance(value, str):
                         cell.data_type = 's'

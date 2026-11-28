@@ -5,15 +5,17 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from app.core.budget_manager import local_day
+from app.core.quote import PERIODS
 from app.core.state_machine import OfferState, State, VERIFIED_CANCELLATION
 from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state, quote_money, status,
                            subscription_label, task_status, time_text)
 
 
 HEADERS = ('✓', 'STT', 'Email', 'Tài khoản', 'Ưu đãi', 'Giá mua', 'Gia hạn', 'Gói',
-           'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live')
-WIDTHS = (34, 42, 193, 96, 102, 92, 92, 76, 116, 104, 95, 90, 95, 85, 108)
-SESSION_COLUMN = len(HEADERS) - 1
+           'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live',
+           'Tên gói', 'Tiền tệ', 'Chu kỳ', 'Nguồn dữ liệu', 'Xác minh danh tính')
+WIDTHS = (34, 42, 193, 96, 102, 92, 92, 76, 116, 104, 95, 90, 95, 85, 116, 98, 68, 92, 128, 138)
+SESSION_COLUMN = 14
 SESSION_LABELS = {'UNCHECKED': 'Chưa đối chiếu', 'MATCHED': 'Đã đối chiếu', 'SIGNED_OUT': 'Chưa đăng nhập',
                   'WRONG_ACCOUNT': 'Sai tài khoản', 'EXPIRED': 'Phiên hết hiệu lực'}
 FAILURES = {State.PAYMENT_FAILED, State.PRO_NOT_VERIFIED, State.CANCEL_FAILED,
@@ -34,6 +36,14 @@ class AccountRow:
     inspection: object | None = None
 
 
+def _source_summary(result):
+    if result.price_scope == 'MODAL_DISPLAY':
+        return 'Modal (chỉ đọc)'
+    if result.price_scope == 'CHECKOUT_FINAL':
+        return 'Checkout'
+    return result.source[:26] if result.source else 'UNKNOWN'
+
+
 def build_rows(accounts, payments, tasks, inspections=None):
     rows = []
     inspections = inspections or {}
@@ -50,26 +60,44 @@ def build_rows(accounts, payments, tasks, inspections=None):
         task_text = task_status(*task[:2]) if task else '—'
         subscription = subscription_label(account)
         price, renewal, currency = account.offer_price, account.renewal_price, account.offer_currency
+        expires = account.expires_on
+        plan_name = account.plan if account.demo else 'UNKNOWN'
+        currency_display = currency if account.demo else 'UNKNOWN'
+        period_display = PERIODS.get(account.offer_billing_period, 'UNKNOWN') if account.demo else 'UNKNOWN'
+        source_display = status(account.offer_origin) if account.demo else 'UNKNOWN'
+        identity_display = '—' if account.demo else 'UNKNOWN'
         if not account.demo:
             subscription = 'Chưa xác minh'
             price = renewal = checked = None
             if result:
-                check = 'Có ưu đãi' if result.promotion == 'FOUND' else 'Không có ưu đãi'
-                subscription = 'Pro' if result.membership == 'PRO' else 'Miễn phí'
-                price, renewal, currency, checked = result.offer_price, result.renewal_price, result.currency, result.checked_at
+                check = ('Có ưu đãi' if result.promotion == 'FOUND' else
+                         'Không có ưu đãi' if result.promotion == 'ABSENT' else 'UNKNOWN')
+                subscription = ('Pro' if result.membership == 'PRO' else
+                                'Miễn phí' if result.membership == 'FREE' else 'UNKNOWN')
+                observed_price = result.offer_price if result.offer_price is not None else result.original_price
+                price, renewal, currency, checked = observed_price, result.renewal_price, result.currency, result.checked_at
+                expires = result.expires_on or account.expires_on
+                plan_name = result.plan or 'UNKNOWN'
+                currency_display = result.currency or 'UNKNOWN'
+                period_display = PERIODS.get(result.period, 'UNKNOWN') if result.period else 'UNKNOWN'
+                source_display = _source_summary(result)
+                identity_display = result.identity_level or 'UNKNOWN'
                 if result.renewal_status in {'ON', 'OFF'}:
                     cancellation = status(result.renewal_status)
+        expires_text = date_text(expires) if expires else ('UNKNOWN' if not account.demo and result else '—')
         acct_status = 'Lưu trữ' if account.archived else status(account.status)
         values = ('', num, account.email, acct_status, check, quote_money(price, currency),
                   quote_money(renewal, currency), subscription, status(pay_status), cancellation,
-                  date_text(account.expires_on), task_text, time_text(checked), 'Chi tiết ›')
+                  expires_text, task_text, time_text(checked), 'Chi tiết ›', '',
+                  plan_name, currency_display, period_display, source_display, identity_display)
         sort_values = ('', num, account.email, acct_status, str(check),
                        (currency or '', -1 if price is None else price),
                        (currency or '', -1 if renewal is None else renewal),
                        subscription, status(pay_status),
-                       cancellation, account.expires_on.isoformat() if account.expires_on else '', task_text,
-                       checked.isoformat() if checked else '', '')
-        search = f'{account.email} {account.notes} {account.tags}'.casefold()
+                       cancellation, expires.isoformat() if expires else '', task_text,
+                       checked.isoformat() if checked else '', '', '',
+                       plan_name, currency_display, period_display, source_display, identity_display)
+        search = f'{account.email} {account.notes} {account.tags} {plan_name} {identity_display}'.casefold()
         rows.append(AccountRow(account, payment, task, offer, attention, values, sort_values, search, result))
     return rows
 
@@ -125,6 +153,12 @@ class AccountModel(RowsModel):
         state, identity = self.sessions.get(item.account.id, ('CLOSED', 'UNCHECKED'))
         if state == 'OPEN':
             return status(identity) if tooltip else SESSION_LABELS[identity]
+        if state == 'CLOSED':
+            if item.task and item.task[0] == 'VERIFICATION_REQUIRED':
+                return 'Cần xác minh phiên (tác vụ nền)' if tooltip else 'Cần xác minh phiên'
+            if item.inspection and getattr(item.inspection, 'session_status', 'UNKNOWN') != 'UNKNOWN':
+                label = status(item.inspection.session_status)
+                return f'{label} · {time_text(item.inspection.checked_at, True)}' if tooltip else label
         return status(state)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -160,6 +194,23 @@ class AccountModel(RowsModel):
             if column == 4 and not item.account.demo:
                 return (f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}' if item.inspection else
                         'Chưa có kết quả tự động cho tài khoản.')
+            if column == 5 and not item.account.demo and item.inspection:
+                scope = status(item.inspection.price_scope)
+                return f'{item.text[column]} · {scope}'
+            if column == 18 and not item.account.demo and item.inspection:
+                return f'{item.inspection.source}\nPhạm vi giá: {status(item.inspection.price_scope)}'
+            if column == 19 and not item.account.demo and item.inspection:
+                read = item.inspection
+                parts = [status(read.identity_level)]
+                if read.observed_identity:
+                    parts.append(f'Quan sát: {read.observed_identity}')
+                if read.observed_name:
+                    parts.append(f'Tên: {read.observed_name}')
+                if read.account_uid:
+                    parts.append(f'CapCut UID: {read.account_uid}')
+                if read.identity_level == 'MASKED_EMAIL':
+                    parts.append('Chỉ dùng đọc — không dùng làm căn cứ thanh toán.')
+                return '\n'.join(parts)
             return str(item.text[column])
         return None
 

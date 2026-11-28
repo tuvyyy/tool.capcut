@@ -13,6 +13,7 @@ from app.core.state_machine import OfferState, State, WorkflowError
 from app.core.task_manager import BackgroundCall, TaskManager
 from app.database.storage import backup, connection, integrity, restore
 from app.providers.base_provider import PaymentResult
+from app.providers.capcut_live_provider import CapCutLiveProvider
 from app.services.browser import ACCOUNT_URL, TERMINAL as BROWSER_TERMINAL, Browser
 from app.services.demo import seed_demo
 from app.services.tasks import TERMINAL, TaskStore
@@ -45,12 +46,13 @@ def app_mark():
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, workspaces, data_root):
+    def __init__(self, workspaces, data_root, inspector=None):
         super().__init__()
         self.workspaces, self.data_root = workspaces, Path(data_root)
         self.preferences = QSettings(str(self.data_root / 'workspace.ini'), QSettings.Format.IniFormat)
         self.browser = Browser(self.data_root / 'profiles')
-        self.tasks = TaskManager()
+        provider = inspector if inspector is not None else CapCutLiveProvider(self.data_root / 'profiles', self.browser)
+        self.tasks = TaskManager(provider)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
         self.job = self.read_job = None
@@ -275,20 +277,21 @@ class MainWindow(QMainWindow):
 
     def restore_layout(self):
         header = self.table.horizontalHeader()
-        for key, method in [('geometry', self.restoreGeometry), ('columns_v4', header.restoreState),
+        for key, method in [('geometry', self.restoreGeometry), ('columns_v5', header.restoreState),
                             ('splitter', self.splitter.restoreState)]:
             value = self.preferences.value(key, QByteArray(), QByteArray)
             if value:
                 method(value)
-        if not self.preferences.contains('columns_v4'):
-            previous = self.preferences.value('columns', QByteArray(), QByteArray)
+        if not self.preferences.contains('columns_v5'):
+            previous = self.preferences.value('columns_v4', QByteArray(), QByteArray) or self.preferences.value(
+                'columns', QByteArray(), QByteArray)
             if previous and header.restoreState(previous):
                 header.moveSection(header.visualIndex(SESSION_COLUMN), header.visualIndex(2) + (
                     header.visualIndex(SESSION_COLUMN) > header.visualIndex(2)))
 
     def persist_layout(self):
         self.preferences.setValue('geometry', self.saveGeometry())
-        self.preferences.setValue('columns_v4', self.table.horizontalHeader().saveState())
+        self.preferences.setValue('columns_v5', self.table.horizontalHeader().saveState())
         self.preferences.setValue('splitter', self.splitter.saveState())
         self.preferences.setValue('simulation_v3', self.demo)
         self.preferences.sync()

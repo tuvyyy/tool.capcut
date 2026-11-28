@@ -213,4 +213,7 @@ def export_accounts(window, kind):
     if not Path(path).suffix:
         path += chosen[chosen.index('*.') + 1:-1]
     records = [item.account for item in items]
-    window.background(lambda: write_accounts(path, records), lambda _: window.saved(f'Đã xuất {len(records)} tài khoản.'))
+    inspections = {item.account.id: item.inspection for item in items if item.inspection is not None}
+    tasks = {item.account.id: item.task for item in items if item.task is not None}
+    window.background(lambda: write_accounts(path, records, inspections, tasks),
+                      lambda _: window.saved(f'Đã xuất {len(records)} tài khoản.'))

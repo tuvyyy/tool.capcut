@@ -1,0 +1,245 @@
+"""Read-only InspectionProvider adapter reusing tools.background_account_checker."""
+
+import re
+from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout, sync_playwright
+
+from app.core.price_parser import parse_prices
+from app.core.quote import currency_code, parse_quote_price
+from app.core.state_machine import Platform, WorkflowError
+from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
+from app.services.browser import ACTIVE as BROWSER_ACTIVE, Browser
+from tools.background_account_checker import (
+    DEFAULT_CAPCUT_URL,
+    empty_steps,
+    read_capcut_account_ui,
+    validate_account_url,
+)
+
+
+PROFILE_KEY_RE = re.compile(r'(account-\d+|profile-[a-f0-9]{32})')
+MODAL_SOURCE_LABEL = 'CapCut Web (Edge headless chỉ đọc · giá hiển thị modal, chưa phải checkout cuối)'
+ACCOUNT_SOURCE_LABEL = 'CapCut Web (Edge headless chỉ đọc · trạng thái tài khoản)'
+
+
+def parse_dom_money(raw_text, fallback_currency=None):
+    """Parse a raw price string from CapCut DOM into (minor_int, currency) without hardcoded values."""
+    if not raw_text:
+        return None, fallback_currency
+    candidates = parse_prices([str(raw_text)])
+    if not candidates:
+        return None, fallback_currency
+    candidate = candidates[0]
+    currency = candidate.currency or fallback_currency
+    if not currency:
+        return None, None
+    try:
+        code = currency_code(currency)
+        amount = parse_quote_price(candidate.amount, code)
+    except WorkflowError:
+        return None, None
+    return amount, code
+
+
+def parse_dom_period(billing_cycle, active_tab=None, terms=None):
+    """Map CapCut billing cycle text to AccRe billing period enum."""
+    combined = ' '.join(filter(None, (billing_cycle, active_tab, terms))).casefold()
+    if not combined:
+        return None
+    if 'one month' in combined or 'one year' in combined:
+        return 'FIXED'
+    if '/month' in combined or 'monthly' in combined or 'per month' in combined or 'first month' in combined:
+        return 'MONTHLY'
+    if '/year' in combined or 'yearly' in combined or 'per year' in combined or 'annually' in combined:
+        return 'YEARLY'
+    if '/week' in combined or 'weekly' in combined or 'per week' in combined:
+        return 'WEEKLY'
+    return None
+
+
+def map_checker_output(account, raw):
+    """Convert raw output dict from tools.background_account_checker into a validated AccountInspection."""
+    status = raw.get('status')
+    if status == 'NEEDS_LOGIN':
+        raise VerificationRequired('NEEDS_LOGIN')
+    if status == 'VERIFICATION_REQUIRED':
+        raise VerificationRequired('CAPTCHA')
+    if status == 'ACCESS_DENIED':
+        raise VerificationRequired('ACCESS_DENIED')
+    if status == 'IDENTITY_MISMATCH':
+        raise VerificationRequired('SECURITY')
+    if status == 'NAVIGATION_TIMEOUT':
+        raise TimeoutError(raw.get('error_message') or 'Hết thời gian tải trang CapCut.')
+    if status == 'NAVIGATION_FAILED':
+        http_status = raw.get('http_status')
+        if http_status is None or http_status >= 500:
+            raise RetryableInspectionError(raw.get('error_message') or 'Kết nối tới CapCut tạm thời gián đoạn.')
+        raise WorkflowError(f'Không tải được trang tài khoản CapCut (HTTP {http_status}).')
+    if status in {'UNEXPECTED_ORIGIN', 'DOM_READ_FAILED', 'IDENTITY_NOT_VISIBLE', 'PROFILE_OPEN_FAILED', 'RUNTIME_ERROR'}:
+        detail = raw.get('error_message') or status
+        raise WorkflowError(f'Không đọc được DOM tài khoản CapCut ({detail}).')
+    if status not in {'OK', 'PARTIAL'}:
+        raise WorkflowError(f'Trạng thái đọc tài khoản không được hỗ trợ ({status}).')
+
+    match_type = raw.get('identity_match_type') or 'UNKNOWN'
+    if match_type == 'EXACT':
+        identity_level = 'EXACT'
+    elif match_type == 'MASKED_EMAIL':
+        identity_level = 'MASKED_EMAIL'
+    elif match_type == 'MISMATCH':
+        raise VerificationRequired('SECURITY')
+    else:
+        identity_level = 'UNKNOWN'
+
+    raw_tier = (raw.get('tier') or '').upper()
+    if raw_tier in {'PRO', 'ULTRA', 'TEAMS'}:
+        membership = 'PRO'
+    elif raw_tier == 'FREE':
+        membership = 'FREE'
+    else:
+        membership = 'UNKNOWN'
+
+    plan_label = (raw.get('plan_label') or '').strip()
+    if not plan_label:
+        plan_label = 'Free' if membership == 'FREE' else ('CapCut Pro' if membership == 'PRO' else 'UNKNOWN')
+
+    prices = raw.get('prices') or {}
+    fallback_currency = prices.get('currency')
+    original_int, orig_currency = parse_dom_money(prices.get('original'), fallback_currency)
+    purchase_raw = prices.get('offer') or prices.get('purchase')
+    purchase_int, purchase_currency = parse_dom_money(purchase_raw, orig_currency or fallback_currency)
+    renewal_int, renewal_currency = parse_dom_money(prices.get('renewal'), purchase_currency or orig_currency or fallback_currency)
+
+    currency = purchase_currency or orig_currency or renewal_currency or (
+        currency_code(fallback_currency) if fallback_currency else None
+    )
+    period = parse_dom_period(prices.get('billing_cycle'), prices.get('active_tab'), prices.get('terms'))
+
+    price_source = raw.get('price_source')
+    price_scope = 'MODAL_DISPLAY' if price_source == 'account_upgrade_modal' else 'UNKNOWN'
+
+    offer_price = None
+    original_price = None
+    renewal_price = None
+    if original_int is not None and purchase_int is not None and purchase_int < original_int and period is not None:
+        promotion = 'FOUND'
+        original_price = original_int
+        offer_price = purchase_int
+        renewal_price = renewal_int if renewal_int is not None else original_int
+    elif purchase_int is not None or original_int is not None:
+        promotion = 'ABSENT'
+        original_price = original_int if original_int is not None else purchase_int
+        renewal_price = renewal_int if renewal_int is not None else original_price
+    elif membership == 'PRO':
+        promotion = 'ABSENT'
+    else:
+        promotion = 'UNKNOWN'
+
+    if original_price is None and offer_price is None and renewal_price is None:
+        currency = None
+
+    observed_uid = str(raw.get('account_uid') or '').strip()
+    expected_uid = str(getattr(account, 'capcut_uid', '') or '').strip()
+    source = MODAL_SOURCE_LABEL if price_scope == 'MODAL_DISPLAY' else ACCOUNT_SOURCE_LABEL
+
+    inspection = AccountInspection(
+        email=account.email,
+        membership=membership,
+        plan=plan_label,
+        promotion=promotion,
+        platform=Platform.WEB,
+        source=source,
+        currency=currency,
+        period=period,
+        original_price=original_price,
+        offer_price=offer_price,
+        renewal_price=renewal_price,
+        renewal_status='UNKNOWN',
+        session_status='VALID' if raw.get('authenticated') else 'UNKNOWN',
+        identity_level=identity_level,
+        observed_identity=str(raw.get('identity') or ''),
+        observed_name=str(raw.get('display_name') or ''),
+        account_uid=observed_uid,
+        price_scope=price_scope,
+        expires_on=None,
+        terms=str(prices.get('terms') or ''),
+    )
+    return inspection.checked(account.email, expected_uid=expected_uid)
+
+
+class CapCutLiveProvider:
+    """Background read-only CapCut account inspector reusing tools.background_account_checker."""
+
+    def __init__(self, profile_root, browser=None, *, url=DEFAULT_CAPCUT_URL, executable=None, read_uid=True):
+        validate_account_url(url)
+        self.profile_root = Path(profile_root)
+        self.browser = browser
+        self.url = url
+        self.executable = Path(executable) if executable else None
+        self.read_uid = read_uid
+
+    def _resolve_profile(self, account):
+        key = getattr(account, 'profile_key', '') or ''
+        if not PROFILE_KEY_RE.fullmatch(key):
+            raise WorkflowError('Khóa hồ sơ trình duyệt không hợp lệ.')
+        if self.browser is not None and self.browser.state(account.id) in BROWSER_ACTIVE:
+            raise WorkflowError('Hồ sơ trình duyệt đang mở. Đóng cửa sổ trước khi kiểm tra nền.')
+        profile_dir = (self.profile_root / key).resolve()
+        if not (profile_dir / 'Local State').is_file():
+            raise VerificationRequired('NEEDS_LOGIN')
+        return profile_dir
+
+    def _resolve_executable(self):
+        return self.executable or Browser._executable()
+
+    def _timeout_ms(self, token):
+        return max(1_000, int(token.remaining() * 1000))
+
+    def inspect(self, account, token) -> AccountInspection:
+        token.checkpoint()
+        profile_dir = self._resolve_profile(account)
+        executable = self._resolve_executable()
+        steps = empty_steps()
+
+        with sync_playwright() as playwright:
+            token.checkpoint()
+            try:
+                context = playwright.chromium.launch_persistent_context(
+                    str(profile_dir),
+                    executable_path=str(executable),
+                    headless=True,
+                    chromium_sandbox=True,
+                    timeout=self._timeout_ms(token),
+                    viewport={'width': 1440, 'height': 900},
+                )
+            except PlaywrightTimeout as error:
+                raise TimeoutError('Hết thời gian mở hồ sơ trình duyệt nền.') from error
+            except PlaywrightError as error:
+                raise WorkflowError(f'Không mở được hồ sơ trình duyệt nền ({type(error).__name__}).') from error
+
+            steps['BROWSER_STARTED'] = 'OK'
+            steps['PROFILE_LOADED'] = 'OK'
+            try:
+                token.checkpoint()
+                page = context.pages[0] if context.pages else context.new_page()
+                should_read_uid = self.read_uid and token.remaining() > 7.0
+                raw = read_capcut_account_ui(
+                    page,
+                    self.url,
+                    account.email,
+                    self._timeout_ms(token),
+                    steps,
+                    checkpoint=token.checkpoint,
+                    read_uid=should_read_uid,
+                )
+            except PlaywrightTimeout as error:
+                raise TimeoutError('Hết thời gian đọc dữ liệu tài khoản CapCut.') from error
+            finally:
+                try:
+                    context.close()
+                except PlaywrightError:
+                    pass
+
+        token.checkpoint()
+        return map_checker_output(account, raw)

@@ -88,13 +88,20 @@ class TaskStore:
             if status == 'SUCCESS' and inspection is not None:
                 if not account or account.archived or account.demo or account.email != inspection.email:
                     status, detail = 'VERIFICATION_REQUIRED', 'Tài khoản đã thay đổi trước khi lưu dữ liệu đọc.'
+                elif account.capcut_uid and inspection.account_uid and account.capcut_uid != inspection.account_uid:
+                    status, detail = 'VERIFICATION_REQUIRED', 'ID tài khoản CapCut không khớp hồ sơ đã liên kết.'
                 else:
+                    if inspection.account_uid and not account.capcut_uid and inspection.identity_level in {'EXACT', 'MASKED_EMAIL'}:
+                        account.capcut_uid = inspection.account_uid
                     session.add(InspectionRecord(
                         account_id=account_id, task_id=identifier, membership=inspection.membership, plan=inspection.plan.strip(),
                         promotion=inspection.promotion, platform=inspection.platform, source=inspection.source.strip(),
                         currency=inspection.currency, period=inspection.period, original_price=inspection.original_price,
                         offer_price=inspection.offer_price, renewal_price=inspection.renewal_price,
-                        renewal_status=inspection.renewal_status))
+                        renewal_status=inspection.renewal_status, session_status=inspection.session_status,
+                        identity_level=inspection.identity_level, observed_identity=inspection.observed_identity,
+                        observed_name=inspection.observed_name, account_uid=inspection.account_uid,
+                        price_scope=inspection.price_scope, expires_on=inspection.expires_on, terms=inspection.terms))
             task.status, task.detail, task.updated_at = status, detail, utc_now()
             log(session, 'Tác vụ', detail, 'INFO' if status == 'SUCCESS' else 'WARNING',
                 account_id=account_id, worker_id=worker_id, task_id=identifier)

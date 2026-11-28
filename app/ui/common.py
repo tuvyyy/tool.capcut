@@ -34,6 +34,9 @@ STATE_LABELS = {
     'NOT_CHECKED': 'Chưa kiểm tra', 'PUBLIC_PRICE_ONLY': 'Chỉ có giá công khai',
     'IDENTITY_UNVERIFIED': 'Chưa đối chiếu email', 'IDENTITY_MISMATCH': 'Email không khớp',
     'OFFER_FOUND': 'Có ưu đãi riêng', 'NO_OFFER_FOUND': 'Không thấy ưu đãi', 'NEEDS_MANUAL_REVIEW': 'Chưa gắn kết quả',
+    'VALID': 'Phiên hợp lệ', 'NEEDS_LOGIN': 'Chưa đăng nhập', 'ACCESS_DENIED': 'Bị từ chối truy cập',
+    'EXACT': 'EXACT (đầy đủ)', 'MASKED_EMAIL': 'MASKED_EMAIL (chỉ đọc)', 'MISMATCH': 'MISMATCH (không khớp)',
+    'MODAL_DISPLAY': 'Giá modal (chưa phải checkout)', 'CHECKOUT_FINAL': 'Giá cuối checkout',
 }
 
 OFFER_ACTIONS = {

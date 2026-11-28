@@ -16,6 +16,7 @@ from app.core.state_machine import OfferState, Platform, State
 from app.database.storage import open_scopes
 from app.providers.assisted_provider import AssistedOfferProvider
 from app.providers.base_provider import Offer
+from app.providers.capcut_live_provider import CapCutLiveProvider
 from app.providers.inspection_provider import AccountInspection
 from app.services.browser import ACCOUNT_URL, SUBSCRIPTIONS
 from app.services.tasks import TaskStore
@@ -301,7 +302,9 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.table.selected(), [])
         self.assertEqual(window.table.proxy.index(0, 7).data(), 'Chưa xác minh')
 
+        self.assertIsInstance(window.tasks.inspector, CapCutLiveProvider)
         with patch.object(window.browser, 'navigate') as navigate:
+            window.tasks.inspector = None
             window.start.click()
             self.assertIn('Chưa có nguồn tích hợp', window.hint.text())
             self.assertEqual(TaskStore(workspace).history(first.id), [])
@@ -311,7 +314,9 @@ class DesktopTests(unittest.TestCase):
                 def inspect(self, account, token):
                     token.checkpoint()
                     return AccountInspection(account.email, 'PRO', 'CapCut Pro', 'FOUND', Platform.WEB, 'Local fixture',
-                                             'VND', 'MONTHLY', 190000, 70000, 190000, 'ON')
+                                             'VND', 'MONTHLY', 190000, 70000, 190000, 'ON',
+                                             session_status='VALID', identity_level='EXACT',
+                                             observed_identity=account.email, price_scope='MODAL_DISPLAY')
 
             window.tasks.inspector = FixtureProvider()
             window.search.setText(first.email)
@@ -322,6 +327,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(set(workspace.latest_inspections()), {first.id, second.id})
         self.assertEqual(window.table.proxy.index(0, 4).data(), 'Có ưu đãi')
         self.assertEqual(window.table.proxy.index(0, 5).data(), '70.000 ₫')
+        self.assertEqual(window.table.proxy.index(0, 15).data(), 'CapCut Pro')
+        self.assertEqual(window.table.proxy.index(0, 16).data(), 'VND')
+        self.assertEqual(window.table.proxy.index(0, 18).data(), 'Modal (chỉ đọc)')
+        self.assertEqual(window.table.proxy.index(0, 19).data(), 'EXACT')
         self.assertIsNone(workspace.account(first.id).offer_checked_at)
         self.assertEqual(workspace.payment_history(first.id), [])
 

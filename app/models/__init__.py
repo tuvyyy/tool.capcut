@@ -48,6 +48,7 @@ class Account(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     profile_key: Mapped[str] = mapped_column(String(50), default=lambda: f'profile-{uuid4().hex}')
+    capcut_uid: Mapped[str] = mapped_column(String(64), default='')
     renewal_status: Mapped[str] = mapped_column(String(16), default='UNVERIFIED')
     renewal_on: Mapped[date | None] = mapped_column(Date)
     renewal_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -70,6 +71,14 @@ class InspectionRecord(Base):
     offer_price: Mapped[int | None] = mapped_column(Integer)
     renewal_price: Mapped[int | None] = mapped_column(Integer)
     renewal_status: Mapped[str] = mapped_column(String(16))
+    session_status: Mapped[str] = mapped_column(String(24), default='UNKNOWN')
+    identity_level: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
+    observed_identity: Mapped[str] = mapped_column(String(254), default='')
+    observed_name: Mapped[str] = mapped_column(String(120), default='')
+    account_uid: Mapped[str] = mapped_column(String(64), default='')
+    price_scope: Mapped[str] = mapped_column(String(24), default='UNKNOWN')
+    expires_on: Mapped[date | None] = mapped_column(Date, default=None)
+    terms: Mapped[str] = mapped_column(Text, default='')
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 

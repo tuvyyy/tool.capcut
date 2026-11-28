@@ -209,8 +209,14 @@ class TaskManager(QObject):
                     return 'PROVIDER_UNAVAILABLE', PROVIDER_UNAVAILABLE
                 if account.archived or account.status != 'ACTIVE':
                     return 'CANCELLED', 'Tài khoản đã ngừng theo dõi.'
-                observation = self.inspector.inspect(account, token).checked(account.email)
-                return 'SUCCESS', 'Đã đọc dữ liệu tài khoản từ nguồn tích hợp.', observation
+                expected_uid = getattr(account, 'capcut_uid', '') or ''
+                observation = self.inspector.inspect(account, token).checked(account.email, expected_uid=expected_uid)
+                detail = (
+                    'Đã đọc dữ liệu tài khoản (email bị che — chỉ đọc, không dùng thanh toán).'
+                    if observation.identity_level == 'MASKED_EMAIL'
+                    else 'Đã đọc dữ liệu tài khoản từ nguồn tích hợp.'
+                )
+                return 'SUCCESS', detail, observation
             if account.state not in {State.PENDING, State.PAYMENT_FAILED}:
                 raise WorkflowError('Ưu đãi đã gắn với quy trình thanh toán.')
             token.checkpoint()

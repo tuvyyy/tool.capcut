@@ -1,12 +1,27 @@
 from dataclasses import dataclass, replace
+from datetime import date
+import re
 from typing import Protocol
 
 from app.core.quote import PERIODS, VND, currency_code
 from app.core.security import normalize_email, required_evidence, safe_text
 from app.core.state_machine import Platform, WorkflowError
+from tools.background_account_checker import evaluate_identity
 
 
 PROVIDER_UNAVAILABLE = 'Chưa có nguồn tích hợp được phép để đọc giá theo tài khoản CapCut.'
+IDENTITY_LEVELS = {'EXACT', 'MASKED_EMAIL', 'MISMATCH', 'UNKNOWN'}
+SESSION_STATUSES = {'VALID', 'NEEDS_LOGIN', 'EXPIRED', 'VERIFICATION_REQUIRED', 'ACCESS_DENIED', 'UNKNOWN'}
+PRICE_SCOPES = {'MODAL_DISPLAY', 'CHECKOUT_FINAL', 'UNKNOWN'}
+
+
+def _clean_uid(value):
+    uid = str(value or '').strip()
+    if not uid:
+        return ''
+    if len(uid) > 64 or not re.fullmatch(r'[A-Za-z0-9_-]{4,64}', uid):
+        raise WorkflowError('ID tài khoản không hợp lệ.')
+    return uid
 
 
 class VerificationRequired(Exception):
@@ -14,10 +29,13 @@ class VerificationRequired(Exception):
         'CAPTCHA': 'CapCut yêu cầu CAPTCHA.',
         'MFA': 'CapCut yêu cầu xác thực nhiều bước.',
         'EXPIRED': 'Phiên đăng nhập đã hết hạn.',
+        'NEEDS_LOGIN': 'Hồ sơ chưa đăng nhập hoặc phiên đã đăng xuất.',
+        'ACCESS_DENIED': 'CapCut từ chối truy cập hoặc giới hạn tần suất (403/429).',
         'SECURITY': 'Phiên yêu cầu xác minh hoặc không đúng tài khoản.',
     }
 
     def __init__(self, reason):
+        self.reason = reason
         super().__init__(self.MESSAGES[reason])
 
 
@@ -39,13 +57,49 @@ class AccountInspection:
     offer_price: int | None = None
     renewal_price: int | None = None
     renewal_status: str = 'UNKNOWN'
+    session_status: str = 'VALID'
+    identity_level: str = 'EXACT'
+    observed_identity: str = ''
+    observed_name: str = ''
+    account_uid: str = ''
+    price_scope: str = 'UNKNOWN'
+    expires_on: date | None = None
+    terms: str = ''
 
-    def checked(self, expected_email):
+    def checked(self, expected_email, expected_uid=''):
+        expected = normalize_email(expected_email)
         email = normalize_email(self.email)
-        if email != normalize_email(expected_email):
+        if self.identity_level not in IDENTITY_LEVELS:
+            raise WorkflowError('Mức độ xác minh danh tính không hợp lệ.')
+        if self.session_status not in SESSION_STATUSES:
+            raise WorkflowError('Trạng thái phiên đọc không hợp lệ.')
+        if self.price_scope not in PRICE_SCOPES:
+            raise WorkflowError('Phạm vi giá quan sát không hợp lệ.')
+        if self.identity_level == 'MISMATCH':
             raise VerificationRequired('SECURITY')
+        if self.identity_level == 'EXACT':
+            if email != expected:
+                raise VerificationRequired('SECURITY')
+            observed_identity = self.observed_identity or email
+        elif self.identity_level == 'MASKED_EMAIL':
+            if email != expected:
+                raise VerificationRequired('SECURITY')
+            observed_identity = safe_text(self.observed_identity, 254)
+            matched, match_type = evaluate_identity(observed_identity, expected)
+            if not matched or match_type != 'MASKED_EMAIL':
+                raise VerificationRequired('SECURITY')
+        else:
+            if email != expected:
+                raise VerificationRequired('SECURITY')
+            observed_identity = safe_text(self.observed_identity, 254)
+
+        account_uid = _clean_uid(self.account_uid)
+        expected_uid = _clean_uid(expected_uid)
+        if expected_uid and account_uid and account_uid != expected_uid:
+            raise VerificationRequired('SECURITY')
+
         prices = (self.original_price, self.offer_price, self.renewal_price)
-        if self.membership not in {'FREE', 'PRO'} or self.promotion not in {'FOUND', 'ABSENT'}:
+        if self.membership not in {'FREE', 'PRO', 'UNKNOWN'} or self.promotion not in {'FOUND', 'ABSENT', 'UNKNOWN'}:
             raise WorkflowError('Nguồn dữ liệu chưa xác nhận gói hoặc trạng thái ưu đãi.')
         if not safe_text(self.plan, 60) or self.renewal_status not in {'ON', 'OFF', 'UNKNOWN'}:
             raise WorkflowError('Thiếu tên gói hoặc trạng thái gia hạn không hợp lệ.')
@@ -64,7 +118,14 @@ class AccountInspection:
             raise WorkflowError('Nguồn dữ liệu chưa trả đủ giá gốc, giá ưu đãi, giá gia hạn và chu kỳ.')
         if self.promotion == 'ABSENT' and self.offer_price is not None:
             raise WorkflowError('Nguồn dữ liệu báo có giá ưu đãi nhưng trạng thái không khớp.')
-        return replace(self, email=email)
+        return replace(
+            self,
+            email=email,
+            observed_identity=observed_identity,
+            observed_name=safe_text(self.observed_name, 120),
+            account_uid=account_uid,
+            terms=safe_text(self.terms, 300),
+        )
 
 
 class InspectionProvider(Protocol):

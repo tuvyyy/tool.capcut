@@ -148,12 +148,34 @@ class Drawer(QScrollArea):
         layout.addWidget(label(f'#{account.id} · {status(account.state)} · {account.platform}', 'muted', True))
         if item.inspection:
             read = item.inspection
+            observed_price = read.offer_price if read.offer_price is not None else read.original_price
             read_prices = ' / '.join(quote_money(price, read.currency) for price in
-                                     (read.original_price, read.offer_price, read.renewal_price))
+                                     (read.original_price, observed_price, read.renewal_price))
             layout.addWidget(label(f'{read.plan} · {read.platform} · {time_text(read.checked_at, True)}', 'sectionTitle', True))
-            layout.addWidget(label(f'Giá đọc được (gốc / ưu đãi / gia hạn) · {read_prices}', 'muted', True))
-            layout.addWidget(label(f'{PERIODS.get(read.period, "Chưa rõ chu kỳ")} · Gia hạn {status(read.renewal_status)}',
-                                   'muted', True))
+            layout.addWidget(label(
+                f'Phiên: {status(read.session_status)} · Xác minh danh tính: {status(read.identity_level)}',
+                'muted', True))
+            if read.observed_identity or read.observed_name or read.account_uid:
+                identity_bits = [bit for bit in (
+                    read.observed_identity,
+                    read.observed_name,
+                    f'UID {read.account_uid}' if read.account_uid else '',
+                ) if bit]
+                layout.addWidget(label(f'Quan sát từ hồ sơ · {" · ".join(identity_bits)}', 'muted', True))
+            if read.identity_level == 'MASKED_EMAIL':
+                layout.addWidget(label('Email hiển thị bị che (MASKED_EMAIL) — chỉ dùng để đọc, không dùng làm căn cứ thanh toán.',
+                                       'warning', True))
+            layout.addWidget(label(f'Giá quan sát (gốc / hiển thị / gia hạn) · {read_prices}', 'muted', True))
+            layout.addWidget(label(
+                f'Tiền tệ: {read.currency or "UNKNOWN"} · Chu kỳ: {PERIODS.get(read.period, "UNKNOWN") if read.period else "UNKNOWN"}'
+                f' · Phạm vi: {status(read.price_scope)}',
+                'muted', True))
+            layout.addWidget(label(
+                f'Hết hạn đọc được: {date_text(read.expires_on) if read.expires_on else "UNKNOWN"}'
+                f' · Gia hạn: {status(read.renewal_status)}',
+                'muted', True))
+            if read.terms:
+                layout.addWidget(label(f'Điều kiện hiển thị · {read.terms}', 'muted', True))
             layout.addWidget(label(f'Nguồn đọc · {read.source}', 'muted', True))
         for caption, value in (
             ('Nhãn', account.tags), ('Ghi chú', account.notes),

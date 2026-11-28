@@ -8,7 +8,7 @@ from uuid import uuid4
 from app.core.state_machine import WorkflowError
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -26,6 +26,17 @@ V4_COLUMNS = {'offer_currency': "VARCHAR(3) NOT NULL DEFAULT 'VND'",
               'offer_origin': "VARCHAR(16) NOT NULL DEFAULT 'LEGACY'"}
 V5_COLUMNS = {'offer_check_status': "VARCHAR(24) NOT NULL DEFAULT 'NOT_CHECKED'",
               'offer_renewal_managed': 'BOOLEAN NOT NULL DEFAULT 0'}
+V7_ACCOUNT_COLUMNS = {'capcut_uid': "VARCHAR(64) NOT NULL DEFAULT ''"}
+V7_INSPECTION_COLUMNS = {
+    'session_status': "VARCHAR(24) NOT NULL DEFAULT 'UNKNOWN'",
+    'identity_level': "VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'",
+    'observed_identity': "VARCHAR(254) NOT NULL DEFAULT ''",
+    'observed_name': "VARCHAR(120) NOT NULL DEFAULT ''",
+    'account_uid': "VARCHAR(64) NOT NULL DEFAULT ''",
+    'price_scope': "VARCHAR(24) NOT NULL DEFAULT 'UNKNOWN'",
+    'expires_on': 'DATE',
+    'terms': "TEXT NOT NULL DEFAULT ''",
+}
 
 
 @contextmanager
@@ -86,7 +97,13 @@ def migrate_schema(path):
         if legacy:
             tables = dict(COLUMNS) if version < 2 else {}
             tables['accounts'] = tables.get('accounts', {}) | (V3_COLUMNS if version < 3 else {}) | (
-                V4_COLUMNS if version < 4 else {}) | V5_COLUMNS
+                V4_COLUMNS if version < 4 else {}) | (V5_COLUMNS if version < 5 else {}) | (
+                V7_ACCOUNT_COLUMNS if version < 7 else {})
+            has_inspections = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspections'"
+            ).fetchone()
+            if has_inspections and version < 7:
+                tables['account_inspections'] = dict(V7_INSPECTION_COLUMNS)
             for table, columns in tables.items():
                 existing = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
                 for column, sql_type in columns.items():
