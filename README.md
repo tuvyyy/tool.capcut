@@ -4,7 +4,8 @@ AccRe là công cụ Windows cho tài khoản CapCut bạn sở hữu hoặc đ�
 
 ## Mở và thử ứng dụng
 
-- Chạy `start.bat` để thử mã nguồn hiện tại. Cần Python 3.12 hoặc `uv`. EXE V4.3 trong `dist` là bản phát hành trước khi đổi luồng kiểm tra.
+- Chạy `start.bat` để thử mã nguồn hiện tại. Cần Python 3.12 hoặc `uv`. EXE chính thức tại `dist\AccRe-CapCut-Manager-V4.3.exe`.
+- Chạy `build.bat` để kiểm thử và cập nhật EXE chính thức. Quy trình build bản ứng viên, đóng AccRe đúng đường dẫn, sao lưu EXE vào `data/release-backups`, thay bản chính thức rồi chạy hai smoke test. Khi smoke thất bại, quy trình khôi phục EXE đã sao lưu. Dữ liệu và phiên đăng nhập tiếp tục dùng thư mục hiện có.
 - Khi dùng lần đầu, AccRe mở ở **Mô phỏng**. Dùng **Thử dữ liệu mô phỏng** ngay ở màn hình trống hoặc **Cài đặt → Nạp dữ liệu mẫu**. Một tài khoản mẫu đang chờ xác minh hủy để bạn thử cơ chế khóa giao dịch.
 - Chọn **Tài khoản thật** để nhập danh sách Live. Hai chế độ có SQLite riêng. Đóng phiên AccRe đang mở trước khi chạy mã nguồn với cùng thư mục dữ liệu.
 

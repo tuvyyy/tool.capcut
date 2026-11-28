@@ -1,12 +1,20 @@
 # Kết quả kiểm thử AccRe
 
+## Cập nhật bản chính thức V4.3 ngày 29/11/2026
+
+Đã chuẩn hóa `build.bat` để cập nhật duy nhất `dist/AccRe-CapCut-Manager-V4.3.exe`. Quy trình trong `tools/update_release.ps1` chạy regression, build ứng viên cùng tên trong thư mục build, đóng đúng AccRe theo executable path trong dist, sao lưu bản cũ và thay EXE chính thức. Bố cục và cấu hình trong workspace.ini được bảo toàn qua thao tác đóng ứng dụng. Smoke thất bại sẽ khôi phục EXE đã sao lưu.
+
+Lượt regression có 83 ca trong 49,037 giây, 82 đạt và một skip. Đã đóng hai PID 9896 và 10872 của bản AccRe đang chạy trong dist. Sao lưu bản V4.3 trước cập nhật tại `data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-004830-4abbe917.exe`, SHA-256 `13BFF89913A2410DB40A139C6DCE8566BA14F953A12CBEFEB47755E7BA3F2746`.
+
+EXE chính thức mới có SHA-256 `E2411F74BD27B63E4847649BE0A81E745C9834013E94E567B02241E96AF77AE3`. Cả `--smoke-test` và `--browser-smoke` chạy trên chính EXE đã thay thế và trả mã 0. Đối chiếu mọi giá trị trong hai database và kho Cookies xác nhận giữ nguyên. workspace.ini sau cập nhật khớp bản trước cập nhật. Các EXE lịch sử vẫn nằm tại vị trí cũ để tránh ảnh hưởng cách sử dụng hiện có.
+
 ## Subscription và checkout ngày 29/11/2026
 
 Baseline `4b35cec` chứa phần Antigravity đã bàn giao. Theo bàn giao, Live end-to-end một tài khoản, 69 test gồm một skip và smoke EXE đã thành công. Đợt này giữ phần tích hợp đó và phát triển trên nhánh `codex/subscription-payment-hardening`.
 
 Regression cuối chạy **83 ca trong 49,390 giây**, **82 đạt và một skip**. Ca skip là kiểm thử Edge native tùy chọn. Bộ mới có 14 ca cho DOM subscription, gói Ultra hiện tại, giá gia hạn bị thiếu, dữ liệu một phần, UID, kết quả cũ, checkout, phê duyệt, coupon, sản phẩm, ngân sách, receipt dùng một lần, lỗi mạng, khôi phục, yêu cầu hủy và xác minh riêng. PoC `self-test` headless vẫn PASS.
 
-EXE mới tại `dist/AccRe-CapCut-Manager-Subscription.exe` được build bằng PyInstaller 6.22.3. Cả `--smoke-test` và `--browser-smoke` trả mã 0. Source smoke cũng trả mã 0. SHA-256 EXE là `28C9A3E75682D46EBAFE5A576E81E51FE3552CA0DA289417F0D3755E8340C17A`. Phần kiểm tra đóng gói xác nhận cả StripeTestProvider, Subscription Inspector và hai engine có trong dependency graph.
+Bản thử nghiệm trước khi chuẩn hóa đường dẫn là `dist/AccRe-CapCut-Manager-Subscription.exe`, build bằng PyInstaller 6.22.3. Hai smoke trả mã 0, SHA-256 `28C9A3E75682D46EBAFE5A576E81E51FE3552CA0DA289417F0D3755E8340C17A`. Bản chính thức hiện tại dùng đường dẫn V4.3 ở mục phía trên. Phần kiểm tra đóng gói xác nhận cả StripeTestProvider, Subscription Inspector và hai engine có trong dependency graph.
 
 | Phạm vi | Kết quả thực sự đã chạy |
 |---|---|
