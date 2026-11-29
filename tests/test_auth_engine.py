@@ -194,3 +194,15 @@ class AuthEngineTests(unittest.TestCase):
             refreshed = self.workspace.account(accounts[key].id)
             self.assertEqual(refreshed.session_state, state_code)
             self.assertEqual(status(refreshed.session_state), label_text)
+
+    def test_capcut_default_numeric_handle_does_not_trip_card_filter(self):
+        self.workspace.add_accounts([('yyup@example.org', '')])
+        account = self.workspace.accounts(False)[0]
+        insp = map_checker_output(account, dict(
+            status='OK', authenticated=True, identity='y***p@example.org', identity_match_type='MASKED_EMAIL',
+            display_name='user2300467432510', account_uid='7713509179452834868',
+            tier='FREE', plan_label='Free', price_source='account_upgrade_modal',
+            prices={'purchase': '222,000₫', 'currency': 'VND', 'billing_cycle': '/month'},
+        ))
+        self.assertEqual(insp.observed_name, 'user2300467432510')
+        self.assertEqual(insp.purchase_price, 222000)

@@ -24,6 +24,17 @@ def _clean_uid(value):
     return uid
 
 
+def _clean_display_name(value):
+    text = ' '.join(str(value or '').split())[:120]
+    if not text:
+        return ''
+    # CapCut assigns default handles like "user2300467432510" (13+ digits) which
+    # would otherwise trip safe_text's payment-card digit pattern.
+    if re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{1,15}\d{6,20}', text):
+        return text
+    return safe_text(text, 120)
+
+
 class VerificationRequired(Exception):
     MESSAGES = {
         'CHECKOUT_RESTRICTED': 'CHECKOUT_RESTRICTED · CapCut đã hạn chế checkout của tài khoản này.',
@@ -165,7 +176,7 @@ class AccountInspection:
             self,
             email=email,
             observed_identity=observed_identity,
-            observed_name=safe_text(self.observed_name, 120),
+            observed_name=_clean_display_name(self.observed_name),
             account_uid=account_uid,
             terms=safe_text(self.terms, 300),
             checkout_reason=safe_text(self.checkout_reason, 120),

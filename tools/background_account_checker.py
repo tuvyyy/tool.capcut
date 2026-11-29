@@ -313,6 +313,46 @@ def _wait_cancellable(page, expression, timeout_ms, checkpoint=None, polling_ms=
     raise TimeoutError(f"Timed out after {timeout_ms}ms")
 
 
+def _dismiss_capcut_onboarding_modals(page, checkpoint=None):
+    """Dismiss non-destructive CapCut welcome/survey modals that cover the account avatar."""
+    for _ in range(2):
+        if checkpoint:
+            checkpoint()
+        try:
+            covered = page.evaluate("""() => {
+                const av = document.querySelector('.user-avatar:not(#ssr-root *)');
+                if (!av) return false;
+                const r = av.getBoundingClientRect();
+                if (!r.width || !r.height) return false;
+                const stack = document.elementsFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return stack.some(el => el.closest && (el.closest('.lv-modal-wrapper') || el.closest('[class*="zoomModal"]')));
+            }""")
+        except Error:
+            return
+        if not covered:
+            return
+        dismissed = False
+        try:
+            modal_scope = page.locator('.lv-modal-wrapper, [class*="zoomModal"]').first
+            skip = modal_scope.get_by_text(re.compile(r'^(skip|bỏ qua|not now|để sau|got it|đã hiểu)$', re.IGNORECASE)).first
+            if skip.count() > 0 and skip.is_visible():
+                skip.click(timeout=2_500)
+                dismissed = True
+            else:
+                close_btn = modal_scope.locator('.lv-modal-close-icon, [aria-label*="close" i], [class*="close-icon"]').first
+                if close_btn.count() > 0 and close_btn.is_visible():
+                    close_btn.click(timeout=2_500)
+                    dismissed = True
+        except (TimeoutError, Error):
+            pass
+        if not dismissed:
+            try:
+                page.keyboard.press("Escape")
+            except Error:
+                return
+        page.wait_for_timeout(450)
+
+
 def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, checkpoint=None,
                            read_uid=False, inspect_checkout=False, expected_uid='', remaining_ms=None):
     """Read authenticated CapCut web account UI (identity, membership, in-app pricing) strictly read-only."""
@@ -398,11 +438,18 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     # Open account dropdown menu (read-only) to read identity and VIP indicator
     steps["IDENTITY_VERIFIED"] = "RUNNING"
     try:
-        # Prefer the hydrated avatar and let Playwright wait for real actionability.
-        # SSR skeletons may cover the client control while hydration is pending.
+        # Dismiss CapCut first-login survey/welcome modals if covering the avatar,
+        # while still letting Playwright wait cleanly for SSR hydration to settle.
+        _dismiss_capcut_onboarding_modals(page, checkpoint=checkpoint)
         avatar = page.locator('.user-avatar:not(#ssr-root *)')
         target = avatar.first if avatar.count() else page.locator(".user-avatar, .lv-avatar").first
-        target.click(timeout=budget(14_000))
+        try:
+            target.click(timeout=budget(6_000))
+        except TimeoutError:
+            _dismiss_capcut_onboarding_modals(page, checkpoint=checkpoint)
+            avatar = page.locator('.user-avatar:not(#ssr-root *)')
+            target = avatar.first if avatar.count() else page.locator(".user-avatar, .lv-avatar").first
+            target.click(timeout=budget(8_000))
         menu = _wait_cancellable(
             page,
             f"() => {{ const m = ({CAPCUT_MENU_SNAPSHOT})(); return (m.email || m.display_name || m.has_sign_out) ? m : false; }}",
