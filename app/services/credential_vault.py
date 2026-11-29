@@ -9,9 +9,11 @@ from app.core.state_machine import WorkflowError
 try:
     import pywintypes
     import win32cred
+    import win32timezone  # noqa: F401 - required at runtime by win32cred.CredRead (LastWritten) in PyInstaller EXEs
 except ImportError:  # pragma: no cover - non-Windows fallback
     pywintypes = None
     win32cred = None
+    win32timezone = None
 
 
 TARGET_PREFIX = 'AccRe:CapCut:'

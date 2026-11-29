@@ -505,7 +505,7 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     if checkpoint:
         checkpoint()
     # Read membership from menu signal, then open read-only Subscription modal to verify Current plan & prices
-    menu_tier = "FREE" if menu.get("not_vip") else None
+    menu_tier = "FREE" if menu.get("not_vip") else ("PRO" if menu.get("vip") else None)
     modal_data = None
     modal_error = None
     steps["MEMBERSHIP_READ"] = "RUNNING"
@@ -536,6 +536,8 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         tier = LABELS.get(plan_label.casefold())
     elif menu_tier == "FREE":
         plan_label = "Free"
+    elif menu_tier == "PRO":
+        plan_label = "Pro"
 
     # A Free menu badge alone does not establish subscription absence. Require
     # the account's explicit Current plan card in this Web management surface.

@@ -74,6 +74,17 @@ def run(data_root, smoke=False, browser_smoke=False):
         window.browser.navigate(account, 'data:text/html,<title>AccRe local smoke</title>', visible=False, timeout=20)
         QTimer.singleShot(25000, window.close)
     elif smoke:
+        from app.services.credential_vault import CredentialVault
+        vault = CredentialVault(prefix='AccRe:CapCutSmoke:')
+        if vault.available():
+            try:
+                vault.store_password('account-999998', 'smoke@example.org', 'smoke-check-val')
+                if not vault.has_credential('account-999998', expected_email='smoke@example.org'):
+                    smoke_result[0] = 1
+                elif vault.load_password('account-999998', expected_email='smoke@example.org') != 'smoke-check-val':
+                    smoke_result[0] = 1
+            finally:
+                vault.delete_credential('account-999998')
         QTimer.singleShot(400, window.close)
     try:
         return qt.exec() or smoke_result[0]

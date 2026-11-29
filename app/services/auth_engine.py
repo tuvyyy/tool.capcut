@@ -57,7 +57,7 @@ LOGIN_CHALLENGE_PROBE = """() => {
         [...document.querySelectorAll('input[inputmode="numeric"], input[autocomplete="one-time-code"], input[maxlength="1"], input[maxlength="6"]')].some(visible)
         || /verification code|enter the code|mã xác minh|two-factor|2-step verification|verify your email/i.test(lower)
     );
-    const hasInvalidCreds = /incorrect password|wrong password|invalid email or password|account or password.*incorrect|sai mật khẩu|mật khẩu không đúng|account does not exist/i.test(lower);
+    const hasInvalidCreds = /incorrect account or password|incorrect password|wrong password|invalid email or password|account or password.*incorrect|sai mật khẩu|mật khẩu không đúng|account does not exist/i.test(lower);
     const hasSecurityBlock = /unusual activity|too many attempts|temporarily locked|protect security|quá nhiều lần thử/i.test(lower);
     return {
         url: location.href,
@@ -219,52 +219,88 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
     # Fill password from OS vault (never logged)
     if checkpoint:
         checkpoint()
-    try:
-        pwd_input = page.locator('input[type="password"]').first
-        pwd_input.fill(password)
-        submit_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
-        if submit_btn.count() > 0 and submit_btn.is_visible():
-            submit_btn.click(timeout=4_000)
-        else:
-            pwd_input.press('Enter')
-    except (PlaywrightTimeout, PlaywrightError):
-        return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
+    api_outcome = {'result': None}
 
-    # Wait for workspace or challenge
-    finish_deadline = monotonic() + min(18.0, max(5.0, timeout_ms / 1000.0))
-    verified_workspace = False
-    while monotonic() < finish_deadline:
-        if checkpoint:
-            checkpoint()
+    def _on_login_response(resp):
+        if api_outcome['result'] is not None:
+            return
+        url_lower = (resp.url or '').lower()
+        if '/passport/web/email/login' not in url_lower and '/passport/web/user/login' not in url_lower:
+            return
         try:
-            probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
-        except PlaywrightError:
-            probe = {}
-        if probe.get('has_avatar'):
-            return AuthAttemptResult('AUTHENTICATED', 'OK')
-        if probe.get('has_captcha'):
-            return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA sau khi đăng nhập.')
-        if probe.get('has_otp'):
-            return AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', 'CapCut yêu cầu mã xác minh/MFA sau khi đăng nhập.')
-        if probe.get('has_security_block'):
-            return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut tạm chặn đăng nhập vì lý do bảo mật.')
-        if probe.get('has_invalid_creds'):
-            return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
-        # CapCut redirects successful email sign-in to https://www.capcut.com/?enter_from=login
-        # (landing page without .user-avatar). Navigate to /my-edit once to confirm session.
-        current_url = str(probe.get('url') or page.url or '')
-        if (not verified_workspace and origin(current_url) == origin(DEFAULT_CAPCUT_URL)
-                and '/login' not in current_url.lower()
-                and not probe.get('has_password_input')
-                and not probe.get('has_email_input')):
-            verified_workspace = True
+            payload = resp.json()
+        except Exception:
+            return
+        if not isinstance(payload, dict) or payload.get('message') != 'error':
+            return
+        data = payload.get('data') if isinstance(payload.get('data'), dict) else {}
+        code = data.get('error_code')
+        desc = str(data.get('description') or '').strip()
+        desc_lower = desc.lower()
+        if data.get('captcha') or code in {1105, 1109} or 'captcha' in desc_lower:
+            api_outcome['result'] = AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', desc or 'CapCut yêu cầu CAPTCHA.')
+        elif code in {1009, 1033} or 'incorrect account or password' in desc_lower or 'incorrect password' in desc_lower or 'wrong password' in desc_lower:
+            api_outcome['result'] = AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', desc or 'Sai tài khoản hoặc mật khẩu CapCut.')
+        elif any(k in desc_lower for k in ('verification code', 'verify your email', 'two-factor', 'otp', 'mã xác minh')):
+            api_outcome['result'] = AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', desc or 'CapCut yêu cầu mã xác minh/OTP.')
+        elif any(k in desc_lower for k in ('too many attempts', 'temporarily locked', 'unusual activity', 'frequency')):
+            api_outcome['result'] = AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', desc or 'CapCut tạm giới hạn đăng nhập.')
+
+    page.on('response', _on_login_response)
+    try:
+        try:
+            pwd_input = page.locator('input[type="password"]').first
+            pwd_input.fill(password)
+            submit_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
+            if submit_btn.count() > 0 and submit_btn.is_visible():
+                submit_btn.click(timeout=4_000)
+            else:
+                pwd_input.press('Enter')
+        except (PlaywrightTimeout, PlaywrightError):
+            return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
+
+        # Wait for workspace or challenge
+        finish_deadline = monotonic() + min(18.0, max(5.0, timeout_ms / 1000.0))
+        verified_workspace = False
+        while monotonic() < finish_deadline:
+            if checkpoint:
+                checkpoint()
+            if api_outcome['result'] is not None:
+                return api_outcome['result']
             try:
-                page.goto(DEFAULT_CAPCUT_URL, wait_until='domcontentloaded',
-                          timeout=min(12_000, max(4_000, int((finish_deadline - monotonic()) * 1000))))
+                probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
             except PlaywrightError:
-                pass
-            continue
-        page.wait_for_timeout(300)
+                probe = {}
+            if probe.get('has_avatar'):
+                return AuthAttemptResult('AUTHENTICATED', 'OK')
+            if probe.get('has_captcha'):
+                return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA sau khi đăng nhập.')
+            if probe.get('has_otp'):
+                return AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', 'CapCut yêu cầu mã xác minh/MFA sau khi đăng nhập.')
+            if probe.get('has_security_block'):
+                return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut tạm chặn đăng nhập vì lý do bảo mật.')
+            if probe.get('has_invalid_creds'):
+                return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
+            # CapCut redirects successful email sign-in to https://www.capcut.com/?enter_from=login
+            # (landing page without .user-avatar). Navigate to /my-edit once to confirm session.
+            current_url = str(probe.get('url') or page.url or '')
+            if (not verified_workspace and origin(current_url) == origin(DEFAULT_CAPCUT_URL)
+                    and '/login' not in current_url.lower()
+                    and not probe.get('has_password_input')
+                    and not probe.get('has_email_input')):
+                verified_workspace = True
+                try:
+                    page.goto(DEFAULT_CAPCUT_URL, wait_until='domcontentloaded',
+                              timeout=min(12_000, max(4_000, int((finish_deadline - monotonic()) * 1000))))
+                except PlaywrightError:
+                    pass
+                continue
+            page.wait_for_timeout(300)
+    finally:
+        try:
+            page.remove_listener('response', _on_login_response)
+        except Exception:
+            pass
 
     return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Chưa xác nhận được trạng thái đăng nhập thành công.')
 
