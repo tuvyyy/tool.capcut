@@ -102,8 +102,13 @@ class GoogleSheetsTests(unittest.TestCase):
         server = HTTPServer(('127.0.0.1', 0), Handler)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
+
+        def close_server():
+            server.shutdown()
+            thread.join(timeout=5)
+            server.server_close()
+
+        self.addCleanup(close_server)
         url = f'http://127.0.0.1:{server.server_address[1]}/macros/s/test/exec'
 
         with patch('app.services.google_sheets.validate_apps_script_url', side_effect=lambda u: u):
