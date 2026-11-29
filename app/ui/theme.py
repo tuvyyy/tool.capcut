@@ -133,10 +133,11 @@ def apply_theme(name):
             font-weight: 700;
             letter-spacing: -0.2px;
         }
-        QLabel#version {
+        QToolButton#version {
             background: $badge_bg;
             color: $badge_fg;
             padding: 2px 8px;
+            border: none;
             border-radius: 999px;
             font-size: 11px;
             font-weight: 700;

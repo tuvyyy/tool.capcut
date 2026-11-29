@@ -15,11 +15,13 @@ from app.database.storage import open_scopes
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 from app.ui.window import MainWindow
+from app.version import VERSION, version_info
 
 
 def run(data_root, smoke=False, browser_smoke=False):
     qt = QApplication([sys.argv[0]])
     qt.setApplicationName('AccRe — CapCut Manager')
+    qt.setApplicationVersion(VERSION)
     qt.setFont(QFont('Segoe UI', 10))
     data_root.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(data_root / 'AccRe.lock'))
@@ -97,6 +99,11 @@ def run(data_root, smoke=False, browser_smoke=False):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == '--version-info':
+        if len(sys.argv) != 3:
+            return 2
+        Path(sys.argv[2]).write_text(json.dumps(version_info(), indent=2) + '\n', encoding='ascii')
+        return 0
     if len(sys.argv) > 1 and sys.argv[1] == '--ocr-smoke':
         return ocr_smoke(sys.argv[2:])
     if '--smoke-test' in sys.argv or '--browser-smoke' in sys.argv:

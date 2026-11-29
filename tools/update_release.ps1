@@ -24,6 +24,18 @@ function Assert-InstalledReleaseMatches {
     }
 }
 
+function Get-CleanBuildCommit {
+    $commit = & git rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') {
+        throw 'Could not resolve the source commit.'
+    }
+    $changes = @(& git status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) {
+        throw 'Commit the release source changes before building.'
+    }
+    return $commit
+}
+
 function Get-WorkspaceAccReProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name LIKE 'AccRe-CapCut-Manager%.exe'" |
         Where-Object {
@@ -54,40 +66,73 @@ function Close-WorkspaceAccRe {
     }
 }
 
-function Test-Release([string]$executablePath) {
+function Invoke-ReleaseCheck([string]$executablePath, [string[]]$arguments) {
+    $process = Start-Process -FilePath $executablePath -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    if (-not $process.WaitForExit(60000)) {
+        # Only the isolated process launched here and its children.
+        & taskkill.exe /PID $process.Id /T /F | Out-Null
+        throw "EXE timed out for $($arguments[0])."
+    }
+    $process.Refresh()
+    if ($process.ExitCode -ne 0) {
+        throw "EXE failed $($arguments[0]) with exit code $($process.ExitCode)."
+    }
+}
+
+function Test-Release([string]$executablePath, [string]$buildCommit) {
+    & $pythonPath (Join-Path $PSScriptRoot 'verify_release.py') $executablePath $buildCommit
+    if ($LASTEXITCODE -ne 0) {
+        throw 'EXE contents did not pass release verification.'
+    }
+    $versionReport = [IO.Path]::GetTempFileName()
+    try {
+        Invoke-ReleaseCheck $executablePath @('--version-info', ('"{0}"' -f $versionReport))
+        $report = Get-Content -Raw -LiteralPath $versionReport | ConvertFrom-Json
+        $hash = (Get-FileHash -LiteralPath $executablePath -Algorithm SHA256).Hash
+        if ($report.commit -ne $buildCommit -or $report.sha256 -ne $hash) {
+            throw 'The version reported by the EXE does not match the build commit and file hash.'
+        }
+        Write-Host "PASS --version-info on $executablePath"
+    } finally {
+        Remove-Item -LiteralPath $versionReport
+    }
     foreach ($mode in @('--smoke-test', '--browser-smoke')) {
-        $process = Start-Process -FilePath $executablePath -ArgumentList $mode -WindowStyle Hidden -PassThru
-        if (-not $process.WaitForExit(60000)) {
-            # Only the isolated smoke process launched here and its children.
-            & taskkill.exe /PID $process.Id /T /F | Out-Null
-            throw "Installed EXE timed out for $mode."
-        }
-        $process.Refresh()
-        if ($process.ExitCode -ne 0) {
-            throw "Installed EXE failed $mode with exit code $($process.ExitCode)."
-        }
+        Invoke-ReleaseCheck $executablePath @($mode)
         Write-Host "PASS $mode on $executablePath"
     }
 }
 
 Push-Location -LiteralPath $workspaceRoot
 try {
+    $buildCommit = Get-CleanBuildCommit
+    Write-Host "Build commit $buildCommit"
     & $pythonPath -m unittest discover -s tests -q
     if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed.' }
+
+    if ((Get-CleanBuildCommit) -ne $buildCommit) {
+        throw 'The source commit was changed while running regression.'
+    }
+    $buildStamp = Join-Path $workspaceRoot 'build\accre-build-commit.txt'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $buildStamp) -Force | Out-Null
+    Set-Content -LiteralPath $buildStamp -Value $buildCommit -Encoding Ascii
 
     # Candidate uses the official filename before the installed binary is touched.
     $buildArguments = @(
         '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
         '--name', 'AccRe-CapCut-Manager-V4.3', '--icon', (Join-Path $workspaceRoot 'assets\accre.ico'),
         '--distpath', $stagingDirectory, '--workpath', 'build\release-work', '--specpath', 'build',
-        '--collect-data', 'tzdata', '--collect-data', 'playwright', 'main.py'
+        '--collect-data', 'tzdata', '--collect-data', 'playwright',
+        '--add-data', "${buildStamp}:.", 'main.py'
     )
     & $pythonPath @buildArguments
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagingPath)) {
         throw 'Build failed. The installed EXE has not been replaced.'
     }
 
-    Test-Release $stagingPath
+    Test-Release $stagingPath $buildCommit
+    if ((Get-CleanBuildCommit) -ne $buildCommit) {
+        throw 'The source commit was changed during build or candidate verification.'
+    }
     Assert-InstalledReleaseMatches
     Close-WorkspaceAccRe
     $backupPath = $null
@@ -114,7 +159,7 @@ try {
         if ((Get-FileHash -LiteralPath $stagingPath).Hash -ne (Get-FileHash -LiteralPath $releasePath).Hash) {
             throw 'Installed EXE verification failed.'
         }
-        Test-Release $releasePath
+        Test-Release $releasePath $buildCommit
     } catch {
         if ($replacementStarted -and $backupPath) {
             Close-WorkspaceAccRe

@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QItemSelectionModel, QSettings, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+                               QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from app.core.offer_check import offer_payment_block
 from app.core.quote import FOREIGN_QUOTE, VND
@@ -26,9 +26,7 @@ from app.ui.logs import LogPanel
 from app.ui.panels import Drawer, SessionStrip, Statistics
 from app.ui.theme import apply_theme
 from app.ui.workflow import NextStep, WorkflowPanel, next_step
-
-
-VERSION = '4.3.0'
+from app.version import version_info
 
 
 def app_mark():
@@ -150,7 +148,13 @@ class MainWindow(QMainWindow):
         mark.setPixmap(app_mark().scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         line.addWidget(mark)
         line.addWidget(label('AccRe', 'brand'))
-        line.addWidget(label('V4.3', 'version'))
+        release_badge = QToolButton()
+        release_badge.setObjectName('version')
+        release_badge.setText('V4.3')
+        release_badge.setAccessibleName('Thông tin phiên bản')
+        release_badge.setToolTip('Xem commit và SHA-256 của EXE đang chạy')
+        release_badge.clicked.connect(self.show_version)
+        line.addWidget(release_badge)
         line.addSpacing(6)
         self.health = label('●  Sẵn sàng', 'topStatus')
         line.addWidget(self.health)
@@ -382,6 +386,18 @@ class MainWindow(QMainWindow):
     def show_help(self):
         self.drawer.help()
         self.position_drawer()
+
+    def show_version(self):
+        info = version_info()
+        commit = info['commit'] or 'Chưa có mã commit build'
+        sha256 = info['sha256'] or 'Chưa xác định được mã SHA-256 của EXE'
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle('Thông tin phiên bản')
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                       Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        dialog.setText(f"AccRe {info['version']}\n\nCommit build\n{commit}\n\nSHA-256 của EXE\n{sha256}")
+        dialog.exec()
 
     def show_funds(self):
         self.drawer.finances()
