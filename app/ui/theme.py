@@ -4,17 +4,19 @@ from PySide6.QtWidgets import QApplication
 
 THEMES = {
     'Light': dict(
-        stage='#f4f6fa',
+        stage='#f1f5f9',
         surface='#ffffff',
         line='#e2e8f0',
+        row_line='#eef2f6',
         line_strong='#cbd5e1',
         ink='#0f172a',
         muted='#64748b',
-        alt='#f8fafc',
+        alt='#fafbfd',
         header='#f8fafc',
-        hover='#f1f5f9',
-        selected='#eff6ff',
+        hover='#f4f7fb',
+        selected='#e8f1ff',
         selected_border='#bfdbfe',
+        running_bg='#eff6ff',
         accent='#2563eb',
         accent_hover='#1d4ed8',
         onaccent='#ffffff',
@@ -26,30 +28,37 @@ THEMES = {
         warn_border='#fde68a',
         teal='#059669',
         success_bg='#ecfdf5',
+        success_border='#a7f3d0',
         chrome='#ffffff',
         chrome_text='#0f172a',
         badge_bg='#eff6ff',
         badge_fg='#1d4ed8',
+        badge_border='#bfdbfe',
         selection_bar='#eff6ff',
-        pro_bg='#f3e8ff',
-        pro_fg='#7e22ce',
+        pro_bg='#f5f3ff',
+        pro_fg='#7c3aed',
+        pro_border='#ddd6fe',
         free_bg='#f1f5f9',
         free_fg='#334155',
-        neutral_bg='#f1f5f9',
+        free_border='#e2e8f0',
+        neutral_bg='#f8fafc',
         neutral_fg='#64748b',
+        neutral_border='#e2e8f0',
     ),
     'Dark': dict(
         stage='#0b1120',
         surface='#111a2c',
         line='#1e2d44',
+        row_line='#19263b',
         line_strong='#334155',
         ink='#f1f5f9',
         muted='#94a3b8',
-        alt='#152036',
+        alt='#141f33',
         header='#131f33',
-        hover='#1b2942',
+        hover='#1a2942',
         selected='#1d3557',
         selected_border='#3b82f6',
+        running_bg='#152c4d',
         accent='#3b82f6',
         accent_hover='#2563eb',
         onaccent='#ffffff',
@@ -61,17 +70,22 @@ THEMES = {
         warn_border='#78350f',
         teal='#34d399',
         success_bg='#0f2e26',
+        success_border='#115e59',
         chrome='#111a2c',
         chrome_text='#f8fafc',
         badge_bg='#1e3a5f',
         badge_fg='#93c5fd',
+        badge_border='#2563eb',
         selection_bar='#162742',
         pro_bg='#2e1a47',
         pro_fg='#d8b4fe',
+        pro_border='#6d28d9',
         free_bg='#1e293b',
         free_fg='#cbd5e1',
-        neutral_bg='#1e293b',
+        free_border='#334155',
+        neutral_bg='#182336',
         neutral_fg='#94a3b8',
+        neutral_border='#27364f',
     ),
 }
 
@@ -322,29 +336,36 @@ def apply_theme(name):
         /* Table */
         QTableView {
             background: $surface;
-            border: none;
+            border: 1px solid $line;
+            border-radius: 10px;
             selection-background-color: $selected;
             selection-color: $ink;
             alternate-background-color: $alt;
             outline: none;
         }
         QTableView::item {
-            padding: 4px 8px;
-            border-bottom: 1px solid $line;
+            padding: 4px 10px;
+            border: none;
         }
         QTableView::item:selected {
             background: $selected;
             color: $ink;
         }
+        QHeaderView {
+            background: $header;
+            border: none;
+            border-top-left-radius: 9px;
+            border-top-right-radius: 9px;
+        }
         QHeaderView::section {
             background: $header;
             color: $muted;
             border: none;
-            border-top: 1px solid $line;
             border-bottom: 1px solid $line;
-            padding: 8px 10px;
-            font-size: 12px;
-            font-weight: 600;
+            padding: 9px 10px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.3px;
             text-align: left;
         }
         QHeaderView::section:hover {
