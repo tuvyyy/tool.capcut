@@ -152,3 +152,10 @@ CapCut cũng cung cấp công cụ tải dữ liệu cá nhân. Tài liệu chư
 - ID 2. Settings trả HTTP 200, hiển thị UID và chưa thấy email đầy đủ. Background Checker lưu kết quả `MASKED_EMAIL`, `FREE` và `MODAL_DISPLAY` vào bản sao SQLite. Checkout dừng ở cổng danh tính nội bộ trước khi mở trang. Trạng thái truy cập checkout của tài khoản vẫn là `UNKNOWN`.
 - ID 4. Settings trả HTTP 200 và hiển thị UID. Background Checker đọc nhãn Pro và lưu `SubscriptionObservation` từ CapCut Web vào bản sao SQLite. Ngày hết hạn, ngày gia hạn, nền tảng mua, trạng thái tự gia hạn và hủy chưa có bằng chứng từ bề mặt đã đọc. Các trường này giữ trạng thái chưa xác định.
 - Chưa kiểm chứng Live biên nhận hoặc hủy từ nguồn mua trong các phiên trên. Nguồn mua cần đọc đúng mục Subscription hoặc Billing trên Web/PC, Apple Subscriptions hoặc Google Play theo nền tảng thực tế. [Hướng dẫn kiểm tra subscription theo nền tảng](https://www.capcut.com/help/capcut-already-subscribed-message)
+
+### Phát hành bản xác minh danh tính
+
+- Bản V4.3 được build từ `83ed8ce`, gồm thay đổi danh tính `0c44875` và các cập nhật đã cài từ `2b61942`. Regression **129/129 PASS** với `ACCRE_INTERACTIVE_BROWSER_TEST=1`. Bài mở lại hồ sơ Windows chờ Edge gửi lại cookie fixture trước khi đóng. Sau build và smoke, không thấy tiến trình Edge của hồ sơ thử nghiệm còn chạy.
+- `--smoke-test` và `--browser-smoke` đạt trên bản ứng viên và EXE chính thức. SHA-256 bản cài là `C531D2E4F99CC92CB86378997DC1A40F6FB1A1EDE8A7E90079EBC122027EB364`.
+- Bản rollback `data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-205308-24be84ae.exe` có SHA-256 `866F5FB96577570EEFA7573773D91A213E2F012E8D543878768092204FD5E966`, khớp EXE trước khi thay. Bản cũ đọc được các bản sao database v12.
+- Cả Live và Simulation giữ schema v12, hai bảng billing và toàn bộ bản ghi hiện có. AccRe lưu bố cục cửa sổ khi đóng phiên trước. Đối chiếu sau lần thay EXE thành công xác nhận `workspace.ini` khớp bản đã lưu khi đóng.
