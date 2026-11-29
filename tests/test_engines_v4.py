@@ -14,6 +14,7 @@ from app.providers.base_provider import Offer, OfferOrigin, PaymentResult
 from app.providers.mock_provider import MockOfferProvider
 from app.services.browser import Browser
 from app.services.workspace import Workspace
+from live_checkout_fixture import save_checkout
 from qt_fixture import QtTestCase
 
 
@@ -31,7 +32,7 @@ class V4EngineTests(QtTestCase):
         self.workspace.save_settings(200000, 200000, 100000, 10, 2, 7, 'Light')
         self.day = local_day()
         self.browser = Browser(self.root / 'profiles')
-        self.offer = Offer(OfferState.OFFER_AVAILABLE, 'Pro', Platform.WEB, 90000, 20000, 90000,
+        self.offer = Offer(OfferState.OFFER_AVAILABLE, 'CapCut Pro', Platform.WEB, 90000, 22000, 90000,
                            source='Provider fixture', billing_period='MONTHLY', terms='First billing period')
 
     def verify(self, account, email=None):
@@ -47,9 +48,10 @@ class V4EngineTests(QtTestCase):
         return self.workspace.account(account.id)
 
     def reserve(self, account, **changes):
+        observation = save_checkout(self.workspace, self.workspace.account(account.id))
         values = dict(observed_email=account.email, confirmed=True, approved_amount=account.offer_price,
                       approved_renewal=account.renewal_price, approved_revision=account.offer_revision,
-                      verify_identity=self.browser.require_verified)
+                      verify_identity=self.browser.require_verified, checkout_inspection_id=observation.id)
         return self.workspace.begin_assisted_payment(account.id, **(values | changes))
 
     def test_assisted_provider_uses_account_and_preserves_foreign_quote(self):
@@ -95,12 +97,12 @@ class V4EngineTests(QtTestCase):
             with self.assertRaises(WorkflowError):
                 self.reserve(duplicate)
         self.assertEqual(self.workspace.recover(), 1)
-        self.assertEqual(self.workspace.dashboard(False)['held'], 20000)
+        self.assertEqual(self.workspace.dashboard(False)['held'], 22000)
         with self.assertRaises(WorkflowError):
             self.workspace.resolve_assisted_payment(payment.id, PaymentResult('PAID', 'Receipt masked', 21000), other.email)
         self.workspace.resolve_assisted_payment(payment.id, PaymentResult('PAID', 'Receipt masked', 21000), account.email)
         reviews = self.workspace.payment_reviews(account.id)
-        self.assertEqual([(r.outcome, r.amount) for r in reviews], [('PAID', 21000), ('UNKNOWN', None), ('PROCESSING', 20000)])
+        self.assertEqual([(r.outcome, r.amount) for r in reviews], [('PAID', 21000), ('UNKNOWN', None), ('PROCESSING', 22000)])
         self.assertEqual(self.workspace.dashboard(False)['spent'], 21000)
         expiry = self.day + timedelta(days=30)
         self.workspace.subscription(account.id, State.PRO_VERIFIED, activated=self.day, expires=expiry)

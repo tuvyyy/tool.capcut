@@ -8,6 +8,7 @@ from app.database import Database
 from app.database.storage import COLUMNS, backup, connection, integrity, open_scopes, restore
 from app.providers.base_provider import Offer
 from app.services.workspace import Workspace
+from live_checkout_fixture import begin_live_payment, prepare_live_payment
 
 
 class StorageTests(unittest.TestCase):
@@ -73,12 +74,11 @@ class StorageTests(unittest.TestCase):
             restore(live.db, addition)
         earlier = self.root / 'live-backup.sqlite3'
         backup(live.db.path, earlier)
-        live.save_session(100, 100, 100, 1, 10, 15, 'Visible')
+        live.save_session(100000, 100000, 100000, 1, 10, 15, 'Visible')
         live.save_advanced(10, 7, 'Light')
         account = live.accounts(False)[0]
-        live.apply_offer(account.id, Offer(OfferState.OFFER_AVAILABLE, 'Pro', Platform.WEB, 100, 20, 100, source='Fixture'))
-        transaction = live.enqueue(account.id)
-        live.begin_payment(transaction, True, True)
+        account, quote = prepare_live_payment(live, account.id)
+        begin_live_payment(live, account, quote)
         with self.assertRaisesRegex(WorkflowError, 'làm lùi'):
             restore(live.db, earlier)
         self.assertEqual(live.payment_history(account.id)[0].status, 'PROCESSING')

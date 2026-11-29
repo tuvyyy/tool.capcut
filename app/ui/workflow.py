@@ -5,7 +5,8 @@ from PySide6.QtWidgets import QFrame, QSizePolicy, QVBoxLayout, QWidget
 
 from app.core.offer_check import offer_payment_block
 from app.core.quote import FOREIGN_QUOTE, VND
-from app.core.state_machine import OfferState, State
+from app.core.state_machine import OfferState, State, WorkflowError
+from app.services.workspace import LIVE_CHECKOUT_TOTAL, live_checkout_quote
 from app.ui.account_table import RECONCILE
 from app.ui.common import button, label, row
 
@@ -64,18 +65,23 @@ def next_step(item, account_count, summary, identity='UNCHECKED', browser_open=F
                 summary.get('block') or summary.get('budget_lock') or '')
         if account.offer_currency != VND:
             return NextStep(3, 'checkout', 'Xem giá và đơn vị tiền tệ của ưu đãi.', FOREIGN_QUOTE)
-        if not lock and account.offer_price is not None:
+        total = account.offer_price if account.demo else LIVE_CHECKOUT_TOTAL
+        if not lock and total is not None:
             for key, reason in (('account_limit', 'Giá vượt giới hạn mỗi tài khoản.'),
                                 ('remaining', 'Ngân sách ngày còn lại thấp hơn giá mua.'),
                                 ('session_remaining', 'Ngân sách phiên còn lại thấp hơn giá mua.')):
-                if key in summary and account.offer_price > summary[key]:
+                if key in summary and total > summary[key]:
                     lock = reason
                     break
-        if not lock and not account.demo:
+        if not account.demo:
             reason = offer_payment_block(account)
             if reason:
-                return NextStep(2, 'batch_offer', 'Dùng Bắt đầu để chạy hàng đợi đọc dữ liệu.')
-            if identity != 'MATCHED' or not browser_open:
+                return NextStep(2, 'batch_offer', reason)
+            try:
+                live_checkout_quote(account, item.inspection)
+            except WorkflowError as error:
+                return NextStep(3, 'checkout', str(error), str(error))
+            if not lock and (identity != 'MATCHED' or not browser_open):
                 return NextStep(1, 'confirm_identity' if browser_open else 'account_session',
                                 'Đối chiếu email trong hồ sơ CapCut trước khi giữ ngân sách.')
         return NextStep(3, 'checkout', 'Đối chiếu giá và giới hạn trước khi mở trang thanh toán.', lock)

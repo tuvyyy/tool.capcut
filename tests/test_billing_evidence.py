@@ -10,7 +10,7 @@ from app.core.budget_manager import local_day
 from app.core.offer_check import OfferCheckStatus
 from app.core.state_machine import OfferState, Platform, State, WorkflowError
 from app.database.storage import SCHEMA_VERSION, backup, connection, open_scopes, restore
-from app.models import utc_now
+from app.models import Account, InspectionRecord, utc_now
 from app.providers.base_provider import Offer, OfferOrigin
 from app.providers.billing_receipt import ReceiptSource, parse_receipt
 from app.providers.capcut_live_provider import map_checker_output
@@ -20,6 +20,7 @@ from app.services.payment_reconciliation import PaymentReconciliation
 from app.services.subscription_engine import SubscriptionEngine
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
+from live_checkout_fixture import begin_live_payment, save_checkout
 
 
 class BillingEvidenceTests(unittest.TestCase):
@@ -55,8 +56,7 @@ class BillingEvidenceTests(unittest.TestCase):
 
     def reserve(self):
         current = self.prepare_offer()
-        return self.workspace.begin_assisted_payment(current.id, current.email, True, 22000, 90000, current.offer_revision,
-                                                     verify_identity=lambda _: None)
+        return begin_live_payment(self.workspace, current, save_checkout(self.workspace, current))
 
     def test_observed_checkout_reserves_exact_total_and_reconciles_matching_invoice(self):
         account = self.prepare_offer()
@@ -70,27 +70,27 @@ class BillingEvidenceTests(unittest.TestCase):
             self.assertEqual(store.finished(task_id, account.id, 'test', 'SUCCESS', 'fixture', inspection), 'SUCCESS')
             return self.workspace.latest_inspections()[account.id]
 
-        fields = dict(total='23000 VND', currency='VND', renewal='90000 VND', tax='1000 VND',
+        fields = dict(total='22000 VND', currency='VND', renewal='90000 VND', tax='1000 VND',
                       plan='Pro', period='Monthly', reference='checkout-fixture')
         checkout = dict(status='CANDIDATE', fields=fields)
         unknown = save('CHECK_CHECKOUT', checkout=checkout | {'fields': fields | {'total': '23000 VND or 25000 VND'}})
         self.assertEqual((unknown.price_scope, unknown.checkout_read_status), ('UNKNOWN', 'PRICE_UNKNOWN'))
         verified = save('CHECK_CHECKOUT', checkout=checkout)
         self.assertEqual((verified.price_scope, verified.purchase_price, verified.checkout_details['tax']),
-                         ('CHECKOUT_FINAL', 23000, 1000))
+                         ('CHECKOUT_FINAL', 22000, 1000))
         with self.assertRaises(WorkflowError):
-            self.workspace.begin_assisted_payment(account.id, account.email, True, 22000, 90000,
+            self.workspace.begin_assisted_payment(account.id, account.email, True, 23000, 90000,
                 account.offer_revision, verify_identity=lambda _: None, checkout_inspection_id=verified.id)
-        payment = self.workspace.begin_assisted_payment(account.id, account.email, True, 23000, 90000,
+        payment = self.workspace.begin_assisted_payment(account.id, account.email, True, 22000, 90000,
             account.offer_revision, verify_identity=lambda _: None, checkout_inspection_id=verified.id)
-        self.assertEqual((payment.amount, payment.status), (23000, 'PROCESSING'))
-        receipt = dict(plan='Pro', status='Paid', total='23000 VND', transaction_id='accre-txn',
+        self.assertEqual((payment.amount, payment.status), (22000, 'PROCESSING'))
+        receipt = dict(plan='Pro', status='Paid', total='22000 VND', transaction_id='accre-txn',
                        invoice_id='accre-invoice', subscription_id='capcut-contract',
                        transaction_at=utc_now().isoformat() + 'Z', reference='checkout-fixture')
         save('CHECK_OFFER', billing_receipts=[receipt | {'total': '24000 VND'}])
-        self.assertEqual(self.workspace.dashboard(False)['held'], 23000)
+        self.assertEqual(self.workspace.dashboard(False)['held'], 22000)
         save('CHECK_OFFER', billing_receipts=[receipt, receipt | {'transaction_id': 'second-txn'}])
-        self.assertEqual(self.workspace.dashboard(False)['held'], 23000)
+        self.assertEqual(self.workspace.dashboard(False)['held'], 22000)
         self.assertEqual(self.payments.history(account.id), [])
         save('CHECK_OFFER', billing_receipts=[receipt])
         self.assertEqual(self.workspace.account(account.id).state, State.PAID)
@@ -102,6 +102,47 @@ class BillingEvidenceTests(unittest.TestCase):
             subscription_id='capcut-contract'))
         self.assertEqual(self.workspace.account(account.id).state, State.CANCEL_VERIFIED)
         self.assertEqual(self.subscriptions.history(account.id)[0].source, 'CAPCUT_LIVE')
+
+    def test_live_payment_requires_exact_vnd_total_from_current_final_checkout(self):
+        account = self.prepare_offer()
+        for total in (21999, 22001, 23000, 222000):
+            with self.subTest(total=total):
+                quote = save_checkout(self.workspace, self.workspace.account(account.id), total=f'{total} VND')
+                with self.assertRaisesRegex(WorkflowError, 'Chỉ chấp nhận đúng 22.000 VND'):
+                    begin_live_payment(self.workspace, account, quote, approved_amount=total)
+                self.assertEqual(self.workspace.payment_history(account.id), [])
+        foreign = save_checkout(self.workspace, self.workspace.account(account.id), total='22', renewal='90', currency='USD')
+        self.assertEqual((foreign.price_scope, foreign.purchase_price, foreign.currency), ('CHECKOUT_FINAL', 22000, 'USD'))
+        with self.assertRaisesRegex(WorkflowError, 'ngoại tệ'):
+            begin_live_payment(self.workspace, account, foreign)
+        stale = save_checkout(self.workspace, self.workspace.account(account.id))
+        with self.workspace.db.write() as session:
+            session.get(InspectionRecord, stale.id).checked_at = utc_now() - timedelta(minutes=6)
+        with self.assertRaisesRegex(WorkflowError, 'đã cũ'):
+            begin_live_payment(self.workspace, account, stale)
+        with self.assertRaisesRegex(WorkflowError, 'CHECKOUT_FINAL'):
+            begin_live_payment(self.workspace, account, stale, checkout_inspection_id=None)
+        queued = self.workspace.enqueue(account.id)
+        with self.assertRaisesRegex(WorkflowError, 'CHECKOUT_FINAL'):
+            self.workspace.begin_payment(queued, True, True, 22000, account.offer_revision)
+        self.assertEqual(self.workspace.dashboard(False)['held'], 0)
+        current = save_checkout(self.workspace, self.workspace.account(account.id))
+        store = TaskStore(self.workspace)
+        attempt, _, _ = store.prepare([account.id], 'CHECK_CHECKOUT')[0]
+        store.finished(attempt, account.id, 'fixture', 'FAILED', 'Local fixture timeout')
+        with self.assertRaisesRegex(WorkflowError, 'không còn là kết quả kiểm tra mới nhất'):
+            begin_live_payment(self.workspace, account, current, queued_id=queued)
+        current = save_checkout(self.workspace, self.workspace.account(account.id))
+        with self.workspace.db.write() as session:
+            session.get(Account, account.id).offer_expires_on = local_day() - timedelta(days=1)
+        with self.assertRaisesRegex(WorkflowError, 'Ưu đãi đã hết hạn'):
+            begin_live_payment(self.workspace, account, current, queued_id=queued)
+        with self.workspace.db.write() as session:
+            session.get(Account, account.id).offer_expires_on = None
+        with self.assertRaisesRegex(WorkflowError, 'Cần xác nhận'):
+            begin_live_payment(self.workspace, account, current, queued_id=queued, confirmed=False)
+        payment = begin_live_payment(self.workspace, account, current, queued_id=queued)
+        self.assertEqual((payment.amount, payment.status, account.renewal_price), (22000, 'PROCESSING', 90000))
 
     def test_partial_external_pro_read_records_observation_without_financial_transition(self):
         store = TaskStore(self.workspace)

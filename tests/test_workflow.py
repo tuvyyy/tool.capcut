@@ -14,6 +14,7 @@ from app.database import Database
 from app.providers.base_provider import Offer, PaymentResult
 from app.providers.mock_provider import MockPaymentProvider
 from app.services.workspace import Workspace
+from live_checkout_fixture import begin_live_payment, prepare_live_payment
 
 
 class WorkflowTests(unittest.TestCase):
@@ -232,16 +233,18 @@ os._exit(23)
         self.assertEqual(reopened.dashboard(True)['remaining'], 80)
 
     def test_demo_neither_charges_nor_blocks_manual_scope(self):
+        self.limits(daily=100000, session=100000, account=100000)
         demo = self.workspace.enqueue(self.prepare())
-        real = self.workspace.enqueue(self.prepare('manual', demo=False))
+        account, quote = prepare_live_payment(self.workspace, self.prepare('manual', demo=False))
+        real = self.workspace.enqueue(account.id)
         with self.assertRaises(WorkflowError):
             self.workspace.begin_payment(demo, True, True)
         with self.assertRaises(WorkflowError):
             self.run_mock(real)
         self.run_mock(demo)
-        self.workspace.begin_payment(real, True, True)
-        self.workspace.resolve_payment(real, PaymentResult('PAID', 'Đối soát mã giao dịch đã che', 21))
-        self.assertEqual(self.workspace.dashboard(False)['spent'], 21)
+        begin_live_payment(self.workspace, account, quote, queued_id=real)
+        self.workspace.resolve_payment(real, PaymentResult('PAID', 'Đối soát mã giao dịch đã che', 22001))
+        self.assertEqual(self.workspace.dashboard(False)['spent'], 22001)
         self.assertEqual(self.workspace.dashboard(True)['spent'], 20)
 
     def test_existing_pro_can_track_expiry_without_a_new_payment(self):

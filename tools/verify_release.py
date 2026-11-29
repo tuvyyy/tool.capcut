@@ -16,7 +16,7 @@ REQUIRED_CODE = {
     ),
     'app.core.quote': ('LiveCheckoutQuote',),
     'app.services.checkout_engine': ('CheckoutEngine',),
-    'app.services.workspace': ('_approved_live_quote',),
+    'app.services.workspace': ('_approved_live_quote', 'live_checkout_quote'),
     'app.services.payment_reconciliation': ('PaymentReconciliation', 'record_live_observation'),
     'app.services.subscription_engine': ('SubscriptionEngine', 'record_live_observation'),
     'app.database.storage': ('migrate_schema', 'open_scopes'),

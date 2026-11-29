@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QCheckBox, QFileDialog
 
 from app.core.offer_check import offer_payment_block
-from app.core.quote import FOREIGN_QUOTE, VND, LiveCheckoutQuote, parse_quote_price
+from app.core.quote import FOREIGN_QUOTE, VND
 from app.core.state_machine import Platform, State, WorkflowError
 from app.providers.base_provider import PaymentResult
 from app.providers.billing_receipt import parse_receipt
@@ -12,6 +12,7 @@ from app.providers.mock_provider import MockPaymentProvider
 from app.providers.stripe_test_provider import StripeTestProvider
 from app.services.checkout_engine import CheckoutEngine
 from app.services.payment_reconciliation import PaymentReconciliation, UNRESOLVED_PAYMENTS
+from app.services.workspace import live_checkout_quote
 from app.ui.common import Form, button, choices, field, label, money, time_text
 from app.ui.subscriptions import read_live_subscription
 
@@ -108,46 +109,30 @@ def open_checkout(window, item):
         if reason:
             window.notice(reason, True)
             return
+        quote = live_checkout_quote(account, observation)
         token = window.browser.require_verified(account)
-        if (account.platform == Platform.WEB and observation and not item.is_stale
-                and observation.checkout_read_status == 'PASS' and observation.checkout_details):
-            quote = LiveCheckoutQuote(**observation.checkout_details).checked()
     if queued and queued.status == 'QUEUED' and queued.offer_revision != account.offer_revision:
         window.notice('Giá hoặc điều khoản đã đổi. Mở chi tiết và bỏ mục chờ để xác nhận giá mới.', True)
         return
-    description = (f'{account.email} · {account.platform}\n'
-                   f'Gói {account.plan}\nƯu đãi {money(account.offer_price)} · Gia hạn {money(account.renewal_price)}\n'
-                   f'Tổng dự kiến {money(account.offer_price)}.')
+    description = f'{account.email} · {account.platform}\nGói {account.plan}'
     if account.demo:
-        description += ' Chọn kết quả mô phỏng.'
-    elif quote:
-        description += '\nKiểm tra giá cuối trong cửa sổ checkout trước khi thực hiện giao dịch.'
-    elif account.platform == Platform.WEB:
-        description += ' Nhập giá vừa thấy trên CapCut. Kiểm tra lại giá cuối cùng trước khi tự bấm mua.'
+        description += f'\nTổng mô phỏng {money(account.offer_price)}. Chọn kết quả mô phỏng.'
     else:
-        description += ' Đọc giá trên thiết bị tương ứng. Sau khi giữ ngân sách, tự xác nhận giao dịch trên thiết bị đó.'
+        description += '\nKiểm tra lại tổng kỳ đầu trong cửa sổ checkout trước khi tự xác nhận mua.'
     form = Form(window, 'Xác nhận giao dịch', description)
     outcome = choices([('PAID', 'Thành công'), ('FAILED', 'Thất bại'), ('UNKNOWN', 'Mất kết nối sau giao dịch')])
-    approval = QCheckBox('Tôi sẽ tự kiểm tra giá cuối cùng và quyết định có mua')
-    email = field(placeholder='Email CapCut trên nền tảng mua')
-    current_price, current_renewal = field(placeholder='VND'), field(placeholder='VND')
+    approval = QCheckBox('Tôi đã đối chiếu tổng kỳ đầu và phê duyệt giữ ngân sách')
     if account.demo:
         form.fields.addRow('Kết quả', outcome)
-    elif quote:
-        form.fields.addRow('Tổng tiền từ checkout', label(money(quote.total)))
-        form.fields.addRow('Giá gia hạn từ checkout', label(money(quote.renewal)))
+    else:
+        form.fields.addRow('Tổng phải trả kỳ đầu', label(money(quote.total)))
+        form.fields.addRow('Giá mỗi kỳ gia hạn', label(money(quote.renewal)))
         if quote.tax is not None:
             form.fields.addRow('Thuế', label(money(quote.tax)))
         if quote.fees is not None:
             form.fields.addRow('Phụ phí', label(money(quote.fees)))
         if quote.terms:
             form.fields.addRow('Điều khoản gia hạn', label(quote.terms, wrap=True))
-        approval.setText('Tôi đã đối chiếu giá cuối và phê duyệt giữ ngân sách')
-        form.fields.addRow(approval)
-    else:
-        form.fields.addRow('Email đã đối chiếu', email)
-        form.fields.addRow('Giá ưu đãi đang thấy', current_price)
-        form.fields.addRow('Giá gia hạn đang thấy', current_renewal)
         form.fields.addRow(approval)
     service = window.workspace
 
@@ -160,23 +145,20 @@ def open_checkout(window, item):
                                      account.offer_revision)
                 return
             payment = service.begin_assisted_payment(
-                account.id, account.email if quote else email.text(), approval.isChecked(),
-                quote.total if quote else parse_quote_price(current_price.text(), VND),
-                quote.renewal if quote else parse_quote_price(current_renewal.text(), VND),
+                account.id, account.email, approval.isChecked(), quote.total, quote.renewal,
                 account.offer_revision, queued_id,
                 verify_identity=lambda current: window.browser.require_verified(current, token),
-                checkout_inspection_id=observation.id if quote else None)
+                checkout_inspection_id=observation.id)
         except WorkflowError:
             window.refresh_data()
             raise
-        if account.platform == Platform.WEB:
-            try:
-                window.checkout_windows.add(account.id)
-                window.browser.focus(account.id)
-            except WorkflowError:
-                service.resolve_payment(payment.id, PaymentResult('UNKNOWN', 'Không xác nhận được phiên checkout. Cần đối soát.'))
-                window.refresh_data()
-                raise
+        try:
+            window.checkout_windows.add(account.id)
+            window.browser.focus(account.id)
+        except WorkflowError:
+            service.resolve_payment(payment.id, PaymentResult('UNKNOWN', 'Không xác nhận được phiên checkout. Cần đối soát.'))
+            window.refresh_data()
+            raise
 
     if form.show_for(reserve, 'Chạy mô phỏng' if account.demo else 'Giữ ngân sách'):
         window.saved('Đã lưu kết quả mô phỏng.' if account.demo else 'Đã giữ ngân sách. Quay lại để đối soát.')

@@ -17,6 +17,7 @@ from app.providers.mock_provider import MockPaymentProvider
 from app.services.workspace import Workspace
 from app.ui.account_table import build_rows
 from app.ui.workflow import next_step
+from live_checkout_fixture import begin_live_payment, prepare_live_payment, save_checkout
 
 
 class V3WorkflowTests(unittest.TestCase):
@@ -41,26 +42,28 @@ class V3WorkflowTests(unittest.TestCase):
         workspace.save_settings(200, 150, 100, 10, 2, 7, 'Light')
 
     def test_zero_budget_blocks_live_even_for_zero_price(self):
-        account = self.add(self.live, 'zero')
-        self.live.apply_offer(account, replace(self.offer, price=0))
+        account, _ = prepare_live_payment(self.live, self.add(self.live, 'zero'))
         self.live.save_advanced(2, 7, 'Light')
-        purchase = self.live.enqueue(account)
+        purchase = self.live.enqueue(account.id)
+        zero = save_checkout(self.live, self.live.account(account.id), total='0 VND')
+        with self.assertRaisesRegex(WorkflowError, 'Chỉ chấp nhận đúng 22.000 VND'):
+            begin_live_payment(self.live, account, zero, queued_id=purchase, approved_amount=0)
+        quote = save_checkout(self.live, self.live.account(account.id))
         with self.assertRaisesRegex(WorkflowError, 'chưa thiết lập ngân sách'):
-            self.live.begin_payment(purchase, True, True)
+            begin_live_payment(self.live, account, quote, queued_id=purchase)
         data = self.live.dashboard(False)
         self.assertEqual((data['budget_lock'], data['held'], data['pending']), (BUDGET_LOCK, 0, 1))
-        item = build_rows(self.live.accounts(False), self.live.latest_payments(False), {})[0]
+        item = build_rows(self.live.accounts(False), self.live.latest_payments(False),
+                          self.live.latest_tasks(), self.live.latest_inspections())[0]
         self.assertEqual(next_step(item, 1, data).disabled, BUDGET_LOCK)
 
     def test_checkout_snapshot_rejects_renewal_change_with_same_intro_price(self):
         self.enable_budget(self.live)
-        account = self.add(self.live, 'quote')
-        self.live.apply_offer(account, self.offer)
-        old = self.live.account(account).offer_revision
-        self.live.apply_offer(account, replace(self.offer, renewal_price=95))
-        queued = self.live.enqueue(account)
-        with self.assertRaisesRegex(WorkflowError, 'Giá đã thay đổi'):
-            self.live.begin_payment(queued, True, True, 20, old)
+        old, _ = prepare_live_payment(self.live, self.add(self.live, 'quote'))
+        account, quote = prepare_live_payment(self.live, old.id, renewal=95000)
+        queued = self.live.enqueue(account.id)
+        with self.assertRaisesRegex(WorkflowError, 'điều khoản đã thay đổi'):
+            begin_live_payment(self.live, account, quote, queued_id=queued, approved_revision=old.offer_revision)
         self.assertEqual(self.live.dashboard(False)['held'], 0)
 
     def test_new_renewal_date_and_later_reactivation_relock_payment(self):

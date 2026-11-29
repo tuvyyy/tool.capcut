@@ -29,6 +29,7 @@ from app.ui.account_table import SESSION_COLUMN
 from app.ui.common import Form
 from app.ui.subscriptions import open_subscription
 from app.ui.window import MainWindow
+from live_checkout_fixture import begin_live_payment, prepare_live_payment, save_checkout
 from qt_fixture import QtTestCase
 
 
@@ -305,7 +306,7 @@ class DesktopTests(QtTestCase):
         workspace = self.window.workspace
         workspace.add_accounts([('checkout@example.org', '')])
         account = workspace.accounts(False)[0]
-        offer = Offer(OfferState.OFFER_AVAILABLE, 'Pro', Platform.WEB, 50000, 20000, 50000,
+        offer = Offer(OfferState.OFFER_AVAILABLE, 'CapCut Pro', Platform.WEB, 50000, 20000, 50000,
                       source='Official page fixture', billing_period='MONTHLY')
         self.window.browser._state(account.id, 'OPEN')
         token = self.window.browser.observation_token(account.id)
@@ -318,18 +319,25 @@ class DesktopTests(QtTestCase):
         for key in ('daily_budget', 'session_budget', 'account_limit'):
             self.window.session.fields[key].setValue(30000)
         self.window.session.commit()
+        save_checkout(workspace, workspace.account(account.id), total='22001 VND', renewal='50000 VND')
         self.window.refresh_data()
         self.assertTrue(until(lambda: self.window.table.proxy.rowCount() == 1))
         self.window.table.selectRow(0)
         self.assertFalse(self.window.actions['checkout'].isEnabled())
         self.window.browser._state(account.id, 'OPEN')
         self.window.browser.attest_identity(account, 'EMAIL', account.email, self.window.browser.observation_token(account.id))
+        self.assertTrue(until(lambda: '22.001 VND' in self.window.actions['checkout'].toolTip()))
+        self.assertFalse(self.window.actions['checkout'].isEnabled())
+        self.window.browser._state(account.id, 'CLOSED')
+        save_checkout(workspace, workspace.account(account.id), renewal='50000 VND')
+        self.window.refresh_data()
+        self.window.browser._state(account.id, 'OPEN')
+        self.window.browser.attest_identity(account, 'EMAIL', account.email, self.window.browser.observation_token(account.id))
         self.assertTrue(until(self.window.actions['checkout'].isEnabled))
 
         def confirm(dialog):
-            from PySide6.QtWidgets import QCheckBox
-            for row, value in enumerate((account.email, '20000', '50000')):
-                self.control(dialog, row).setText(value)
+            self.assertIn('22.000', self.control(dialog, 0).text())
+            self.assertIn('50.000', self.control(dialog, 1).text())
             dialog.findChild(QCheckBox).setChecked(True)
 
         with (patch.object(self.window.browser, 'focus') as focus,
@@ -339,7 +347,7 @@ class DesktopTests(QtTestCase):
             navigate.assert_not_called()
         self.window.browser._state(account.id, 'CLOSED')
         self.assertTrue(until(lambda: self.window.single().account.state == State.PAYMENT_UNKNOWN))
-        self.assertEqual(workspace.dashboard(False)['remaining'], 10000)
+        self.assertEqual(workspace.dashboard(False)['remaining'], 8000)
         self.assertEqual(workspace.dashboard(False)['spent'], 0)
         self.assertFalse(self.window.actions['checkout'].isEnabled())
 
@@ -534,14 +542,12 @@ class DesktopTests(QtTestCase):
     def test_emergency_when_checkout_is_open_preserves_reserved_amount(self):
         workspace = self.window.workspace
         workspace.add_accounts([('hold@example.org', '')])
-        account = workspace.accounts(False)[0]
-        workspace.apply_offer(account.id, Offer(OfferState.OFFER_AVAILABLE, 'Pro', Platform.WEB, 120, 20, 120, source='Fixture'))
-        workspace.save_settings(100, 100, 100, 2, 1, 7, 'Light')
-        identifier = workspace.enqueue(account.id)
-        workspace.begin_payment(identifier, True, True)
+        account, quote = prepare_live_payment(workspace, workspace.accounts(False)[0].id)
+        workspace.save_settings(100000, 100000, 100000, 2, 1, 7, 'Light')
+        begin_live_payment(workspace, account, quote)
         self.window.checkout_windows.add(account.id)
         with patch.object(self.window.browser, 'close') as close:
             self.window.enable_emergency()
             close.assert_called_once_with(account.id)
         self.assertEqual(workspace.payment_history(account.id)[0].status, 'UNKNOWN')
-        self.assertEqual(workspace.dashboard(False)['held'], 20)
+        self.assertEqual(workspace.dashboard(False)['held'], 22000)
