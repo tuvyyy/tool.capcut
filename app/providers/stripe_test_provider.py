@@ -6,12 +6,19 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from app.core.state_machine import WorkflowError
+from app.core.budget_manager import local_day
+from app.core.quote import CheckoutQuote
+from app.core.state_machine import Platform, WorkflowError
+from app.models import utc_now
+from app.providers.billing_receipt import PaymentReceipt
 from app.providers.base_provider import PaymentResult
-from app.services.checkout_engine import CheckoutQuote
+from app.providers.subscription_provider import (CancellationStatus, CancellationTiming, RenewalStatus,
+                                                 SubscriptionSnapshot, SubscriptionStatus, SubscriptionTarget)
 
 
 class StripeTestProvider:
+    test_mode = True
+
     def __init__(self, secret_key):
         if not secret_key.startswith(('sk_test_', 'rk_test_')):
             raise WorkflowError('Cần khóa Stripe test của merchant sở hữu môi trường thử nghiệm.')
@@ -81,20 +88,29 @@ class StripeTestProvider:
         value = self._session(session_id)
         meta = value.get('metadata') or {}
         observed_email = (value.get('customer_details') or {}).get('email') or value.get('customer_email')
-        if (meta.get('accre_reference') != reference or meta.get('accre_plan') != plan or observed_email != email
-                or value.get('amount_total') != amount or str(value.get('currency') or '').upper() != currency):
+        if (value.get('mode') != 'subscription' or meta.get('accre_reference') != reference
+                or meta.get('accre_plan') != plan or observed_email != email
+                or type(value.get('amount_total')) is not int or value['amount_total'] != amount
+                or str(value.get('currency') or '').upper() != currency):
             raise WorkflowError('Biên nhận không khớp giao dịch.')
         if value.get('status') == 'complete' and value.get('payment_status') == 'paid' and value.get('invoice'):
             invoice_id = value['invoice']
             if not re.fullmatch(r'in_[A-Za-z0-9]+', invoice_id):
                 raise WorkflowError('Mã hóa đơn không hợp lệ.')
             invoice = self._request('invoices/' + invoice_id)
-            if (invoice.get('status') == 'paid' and invoice.get('amount_paid') == amount
+            if (invoice.get('id') == invoice_id and invoice.get('livemode') is False
+                    and invoice.get('status') == 'paid' and type(invoice.get('amount_paid')) is int
+                    and invoice['amount_paid'] == amount
                     and str(invoice.get('currency') or '').upper() == currency
                     and invoice.get('subscription') == value.get('subscription')
                     and invoice.get('customer') == value.get('customer')
                     and value.get('subscription') and value.get('customer')):
-                return PaymentResult('PAID', 'Stripe test invoice verified', amount, invoice_id, value['subscription'])
+                paid_at = (invoice.get('status_transitions') or {}).get('paid_at')
+                transaction_at = datetime.fromtimestamp(paid_at, timezone.utc).replace(tzinfo=None) if type(paid_at) is int else None
+                receipt = PaymentReceipt(email, Platform.WEB, 'Stripe test', plan, amount, currency, transaction_at,
+                                         'PAID', 'Stripe test invoice verified', invoice.get('payment_intent'),
+                                         invoice_id, value['subscription']).checked()
+                return PaymentResult('PAID', receipt.evidence, amount, invoice_id, value['subscription'], receipt)
         # An expired or incomplete checkout can still require invoice reconciliation.
         return PaymentResult('UNKNOWN', 'Stripe test checkout chưa có biên nhận đã xác minh.')
 
@@ -103,6 +119,47 @@ class StripeTestProvider:
             raise WorkflowError('Mã subscription không hợp lệ.')
         return self._request('subscriptions/' + subscription_id)
 
+    def observe_subscription(self, target: SubscriptionTarget):
+        if target.platform != Platform.WEB:
+            raise WorkflowError('Stripe test chỉ đọc subscription mua trên Web.')
+        observed_at = utc_now()
+        value = self.subscription(target.subscription_id)
+        meta = value.get('metadata') or {}
+        if (value.get('id') != target.subscription_id or value.get('livemode') is not False
+                or meta.get('accre_reference') != target.reference
+                or meta.get('accre_email') != target.email or meta.get('accre_plan') != target.plan):
+            raise WorkflowError('Subscription không khớp tài khoản, gói và biên nhận Stripe test.')
+
+        def source_day(field):
+            stamp = value.get(field)
+            if type(stamp) is int and stamp > 0:
+                return local_day(datetime.fromtimestamp(stamp, timezone.utc))
+            return None
+
+        start, period_end = source_day('current_period_start'), source_day('current_period_end')
+        status, renewal = SubscriptionStatus.UNKNOWN, RenewalStatus.UNKNOWN
+        cancellation, timing, cancel_on = CancellationStatus.UNKNOWN, CancellationTiming.UNKNOWN, None
+        expiry = None
+        if (value.get('status') == 'active' and
+                (period_end is None or value['current_period_end'] > observed_at.replace(tzinfo=timezone.utc).timestamp())):
+            status, expiry = SubscriptionStatus.ACTIVE, period_end
+            if value.get('cancel_at_period_end') is True:
+                renewal = RenewalStatus.OFF
+                if expiry and (value.get('cancel_at') in (None, value['current_period_end'])):
+                    cancellation, timing, cancel_on = CancellationStatus.SCHEDULED, CancellationTiming.PERIOD_END, expiry
+            elif value.get('cancel_at_period_end') is False and not value.get('cancel_at') and not value.get('pause_collection'):
+                renewal, cancellation = RenewalStatus.ON, CancellationStatus.NONE
+        elif value.get('status') == 'canceled':
+            status, renewal, expiry = SubscriptionStatus.ENDED, RenewalStatus.OFF, source_day('ended_at')
+            if expiry:
+                cancellation, cancel_on = CancellationStatus.EFFECTIVE, expiry
+                if value.get('cancel_at_period_end') is True and value.get('ended_at') == value.get('current_period_end'):
+                    timing = CancellationTiming.PERIOD_END
+        return SubscriptionSnapshot(target.email, Platform.WEB, target.plan, status, renewal, cancellation,
+                                    'Stripe test subscription read', observed_at, target.subscription_id,
+                                    start, expiry, cancellation_on=cancel_on, cancellation_timing=timing).checked()
+
     def disable_renewal(self, subscription_id, reference):
-        self.subscription(subscription_id)
-        return self._request('subscriptions/' + subscription_id, {'cancel_at_period_end': 'true'}, reference)
+        if not re.fullmatch(r'sub_[A-Za-z0-9]+', subscription_id):
+            raise WorkflowError('Mã subscription không hợp lệ.')
+        self._request('subscriptions/' + subscription_id, {'cancel_at_period_end': 'true'}, reference)

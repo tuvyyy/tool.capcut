@@ -7,8 +7,9 @@ from app.core.state_machine import WorkflowError
 from app.models import Payment, Settings
 
 
-def local_day():
-    return datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).date()
+def local_day(moment=None):
+    zone = ZoneInfo('Asia/Ho_Chi_Minh')
+    return (datetime.now(zone) if moment is None else moment.astimezone(zone)).date()
 
 
 RESERVED = ('PROCESSING', 'UNKNOWN', 'PAID')

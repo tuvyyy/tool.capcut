@@ -3,8 +3,9 @@ from datetime import date
 from enum import StrEnum
 from typing import Protocol
 
-from app.core.quote import VND
+from app.core.quote import CheckoutQuote, VND
 from app.core.state_machine import OfferState, Platform
+from app.providers.billing_receipt import PaymentReceipt
 
 
 class OfferOrigin(StrEnum):
@@ -42,7 +43,18 @@ class PaymentResult:
     amount: int | None = None
     receipt_id: str | None = None
     subscription_id: str | None = None
+    receipt: PaymentReceipt | None = None
 
 
 class PaymentProvider(Protocol):
     def pay(self, reference: str, amount: int) -> PaymentResult: ...
+
+
+class CheckoutProvider(Protocol):
+    @property
+    def test_mode(self) -> bool: ...
+
+    def quote(self, session_id: str) -> CheckoutQuote: ...
+
+    def receipt(self, session_id: str, reference: str, email: str, plan: str,
+                amount: int, currency: str) -> PaymentResult: ...

@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,17 +9,20 @@ from unittest.mock import patch
 from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFormLayout, QLineEdit, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFormLayout, QLineEdit, QMenu, QMessageBox, QPushButton
 from shiboken6 import isValid
 
 from app.core.offer_check import OfferCheckStatus as Check
 from app.core.state_machine import OfferState, Platform, State
 from app.database.storage import open_scopes
+from app.models import utc_now
 from app.providers.assisted_provider import AssistedOfferProvider
 from app.providers.base_provider import Offer
 from app.providers.capcut_live_provider import CapCutLiveProvider
 from app.providers.inspection_provider import AccountInspection
 from app.services.browser import ACCOUNT_URL, SUBSCRIPTIONS
+from app.services.payment_reconciliation import PaymentReconciliation
+from app.services.subscription_engine import SubscriptionEngine
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 from app.ui.account_table import SESSION_COLUMN
@@ -180,6 +184,41 @@ class DesktopTests(unittest.TestCase):
             self.assertGreaterEqual(editor.width(), QFontMetrics(editor.font()).horizontalAdvance(editor.text()))
             self.assertEqual(editor.text().replace(',', '').replace('.', ''), '1000000000')
         self.window.drawer.dismiss()
+
+    def test_account_details_import_receipt_and_observe_subscription(self):
+        live = self.workspaces[False]
+        live.add_accounts([('billing@example.org', '')])
+        account = live.accounts(False)[0]
+        self.window.refresh_data()
+        self.assertTrue(until(lambda: self.window.table.item(account.id) is not None))
+        self.window.show_detail(account.id)
+
+        def action(title):
+            return next(button for button in self.window.drawer.findChildren(QPushButton) if button.text() == title)
+
+        path = self.root / 'receipt.json'
+        path.write_text(json.dumps(dict(account_email=account.email, platform=Platform.APPLE, provider='App Store',
+            plan='CapCut Pro', amount_minor=499, currency='USD', transaction_at=utc_now().isoformat() + 'Z',
+            status='PAID', transaction_id='apple_fixture', evidence='App Store fixture')), encoding='utf-8')
+        with patch.object(QFileDialog, 'getOpenFileName', return_value=(str(path), '')):
+            self.modal(action('Nhập biên nhận JSON').click, lambda dialog: dialog.findChild(QCheckBox).setChecked(True))
+        self.assertEqual(PaymentReconciliation(live).history(account.id)[0].amount_minor, 499)
+        self.assertTrue(until(lambda: self.window.read_job is None))
+
+        def observe(dialog):
+            platform = self.control(dialog, 0)
+            platform.setCurrentIndex(platform.findData(Platform.APPLE))
+            membership = self.control(dialog, 3)
+            membership.setCurrentIndex(membership.findData('ACTIVE'))
+            self.control(dialog, 12).setText('Trang đăng ký App Store hiển thị gói đang hoạt động')
+            dialog.findChild(QCheckBox).setChecked(True)
+
+        self.modal(action('Ghi trạng thái gói').click, observe)
+        observation = SubscriptionEngine(live).history(account.id)[0]
+        self.assertEqual((observation.platform, observation.status, observation.renewal_status),
+                         (Platform.APPLE, 'ACTIVE', 'UNKNOWN'))
+        self.assertIsNone(observation.expires_on)
+        self.assertEqual(live.account(account.id).state, State.PENDING)
 
     def test_simulation_checkout_unknown_reconcile_and_verify(self):
         self.window.load_demo()

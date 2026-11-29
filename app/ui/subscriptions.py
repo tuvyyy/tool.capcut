@@ -4,13 +4,26 @@ from PySide6.QtWidgets import QCheckBox
 
 from app.core.security import required_evidence
 from app.core.state_machine import OfferState, Platform, State, TRANSITIONS, WorkflowError
+from app.models import utc_now
+from app.providers.subscription_provider import (CancellationStatus, CancellationTiming, RenewalStatus,
+                                                 SubscriptionSnapshot, SubscriptionStatus)
 from app.services.browser import SUBSCRIPTIONS
+from app.services.subscription_engine import AWAITING_CANCELLATION, SubscriptionEngine
 from app.ui.common import Form, button, choices, field, status
-from app.services.subscription_engine import SubscriptionEngine
 
 
 SUBSCRIPTION_ACTIONS = {State.PRO_VERIFIED, State.PRO_NOT_VERIFIED, State.CANCEL_PENDING,
                         State.CANCEL_VERIFIED, State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.COMPLETED}
+
+SUBSCRIPTION_LABELS = {SubscriptionStatus.ACTIVE: 'Đang hoạt động', SubscriptionStatus.EXPIRED: 'Đã hết hạn',
+                       SubscriptionStatus.ENDED: 'Đã kết thúc', SubscriptionStatus.UNKNOWN: 'Chưa xác minh'}
+RENEWAL_LABELS = {RenewalStatus.ON: 'Đang bật', RenewalStatus.OFF: 'Đã tắt', RenewalStatus.UNKNOWN: 'Chưa xác minh'}
+CANCELLATION_LABELS = {CancellationStatus.NONE: 'Chưa có lịch hủy', CancellationStatus.REQUESTED: 'Đã yêu cầu',
+                       CancellationStatus.SCHEDULED: 'Đã xác minh hủy cuối kỳ',
+                       CancellationStatus.EFFECTIVE: 'Đã xác minh hủy có hiệu lực',
+                       CancellationStatus.FAILED: 'Yêu cầu thất bại', CancellationStatus.UNKNOWN: 'Chưa xác minh'}
+TIMING_LABELS = {CancellationTiming.PERIOD_END: 'Cuối kỳ', CancellationTiming.IMMEDIATE: 'Ngay lập tức',
+                 CancellationTiming.UNKNOWN: 'Chưa xác minh'}
 
 
 def read_live_subscription(window, account):
@@ -64,18 +77,82 @@ def subscription_actions(account, payment):
     if account.state == State.PENDING and account.offer_state != OfferState.ALREADY_PRO:
         return []
     possible = TRANSITIONS.get(account.state, set()) & SUBSCRIPTION_ACTIONS
+    if account.state == State.PRO_VERIFIED:
+        possible.discard(State.CANCEL_VERIFIED)
+    if account.state in {State.CANCEL_VERIFIED, State.COMPLETED}:
+        possible.discard(State.CANCEL_UNKNOWN)
     if not payment or payment.status != 'PAID':
         possible = possible - {State.COMPLETED}
     return sorted(possible, key=lambda value: (value in {State.PRO_NOT_VERIFIED, State.CANCEL_FAILED, State.CANCEL_UNKNOWN}, value))
 
 
-def open_subscription(window, account):
-    window.navigate_browser(account, SUBSCRIPTIONS[account.platform], interactive=True)
-    window.notice(INSTRUCTIONS[account.platform])
+def open_subscription(window, account, platform=None):
+    platform = platform or account.platform
+    window.navigate_browser(account, SUBSCRIPTIONS[platform], interactive=True)
+    window.notice(INSTRUCTIONS[platform])
+
+
+def observe_platform_subscription(window, account):
+    dialog = Form(window, 'Ghi trạng thái gói', account.email)
+    platform = choices([(value, str(value)) for value in Platform], account.platform)
+    plan, identifier = field(account.plan), field(placeholder='Mã đã che, nếu có')
+    active = choices(list(SUBSCRIPTION_LABELS.items()), SubscriptionStatus.UNKNOWN)
+    renewal = choices(list(RENEWAL_LABELS.items()), RenewalStatus.UNKNOWN)
+    cancellation = choices(list(CANCELLATION_LABELS.items()), CancellationStatus.UNKNOWN)
+    timing = choices(list(TIMING_LABELS.items()), CancellationTiming.UNKNOWN)
+    refunded = choices([(None, 'Chưa xác minh'), (True, 'Đã hoàn tiền'), (False, 'Chưa hoàn tiền')])
+    started, expiry, next_renewal, effective = (field(placeholder='YYYY-MM-DD') for _ in range(4))
+    proof = field(placeholder='Mô tả nguồn đã đối chiếu hoặc mã tham chiếu đã che')
+    checked = QCheckBox('Tôi đã đối chiếu đúng tài khoản CapCut và gói trên nền tảng mua')
+    for title, control in (
+            ('Nền tảng mua', platform), ('Tên gói', plan), ('Mã subscription', identifier), ('Trạng thái gói', active),
+            ('Tự gia hạn', renewal), ('Ngày gia hạn', next_renewal), ('Ngày kích hoạt', started), ('Ngày hết kỳ', expiry),
+            ('Hủy', cancellation), ('Thời điểm hủy', timing), ('Ngày hủy có hiệu lực', effective),
+            ('Hoàn tiền', refunded), ('Bằng chứng', proof)):
+        dialog.fields.addRow(title, control)
+    dialog.fields.addRow(button('Mở trang quản lý gói', lambda: window.run(
+        lambda: open_subscription(window, account, platform.currentData()))))
+    dialog.fields.addRow(checked)
+
+    def toggle(*_):
+        ended = cancellation.currentData() == CancellationStatus.EFFECTIVE
+        timing.setEnabled(ended)
+        effective.setEnabled(ended)
+        next_renewal.setEnabled(renewal.currentData() == RenewalStatus.ON)
+
+    cancellation.currentIndexChanged.connect(toggle)
+    renewal.currentIndexChanged.connect(toggle)
+    toggle()
+    engine = SubscriptionEngine(window.workspace)
+
+    def read_date(control):
+        value = control.text().strip()
+        try:
+            return date.fromisoformat(value) if control.isEnabled() and value else None
+        except ValueError as error:
+            raise WorkflowError('Nhập ngày theo mẫu YYYY-MM-DD.') from error
+
+    def save():
+        cancellation_status = cancellation.currentData()
+        scheduled = cancellation_status == CancellationStatus.SCHEDULED
+        end = read_date(expiry)
+        snapshot = SubscriptionSnapshot(
+            account.email, Platform(platform.currentData()), plan.text().strip(), active.currentData(),
+            renewal.currentData(), cancellation_status, proof.text().strip(), utc_now(), identifier.text().strip() or None,
+            read_date(started), end, read_date(next_renewal), end if scheduled else read_date(effective),
+            CancellationTiming.PERIOD_END if scheduled else timing.currentData() if timing.isEnabled()
+            else CancellationTiming.UNKNOWN, refunded.currentData())
+        engine.observe_platform(account.id, snapshot, confirmed=checked.isChecked())
+
+    if dialog.show_for(save, 'Lưu trạng thái gói'):
+        window.saved('Đã lưu trạng thái gói do người dùng đối chiếu.')
 
 
 def verify_subscription(window, item):
     account = item.account
+    if not account.demo and account.state in AWAITING_CANCELLATION:
+        observe_platform_subscription(window, account)
+        return
     if account.demo and item.payment and item.payment.subscription_id:
         action = {
             State.PAID: 'VERIFY_ACTIVE', State.PRO_NOT_VERIFIED: 'VERIFY_ACTIVE',

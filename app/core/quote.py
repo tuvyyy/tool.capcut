@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 from decimal import Decimal
 
@@ -46,3 +48,31 @@ def quote_input(value, currency):
     if currency == VND:
         return str(amount)
     return format(amount, 'f').rstrip('0').rstrip('.')
+
+
+@dataclass(frozen=True)
+class CheckoutQuote:
+    session_id: str
+    reference: str
+    email: str
+    plan: str
+    total: int
+    renewal: int
+    currency: str
+    expires_at: datetime
+    scope: str = 'CHECKOUT_FINAL'
+    billing_period: str = 'UNKNOWN'
+
+    def checked(self, account, payment):
+        if not account.demo:
+            raise WorkflowError('Checkout provider thử nghiệm chỉ nhận tài khoản mô phỏng.')
+        if (self.scope != 'CHECKOUT_FINAL' or self.email != account.email or self.plan != account.plan
+                or self.reference != payment.reference or self.currency != account.offer_currency
+                or self.total != payment.amount or self.renewal != account.renewal_price
+                or self.billing_period != account.offer_billing_period
+                or not self.session_id or type(self.total) is not int or type(self.renewal) is not int
+                or min(self.total, self.renewal) < 0):
+            raise WorkflowError('Báo giá cuối không khớp tài khoản, gói, tiền tệ hoặc số tiền đã duyệt.')
+        if self.expires_at.tzinfo is None or self.expires_at <= datetime.now(timezone.utc):
+            raise WorkflowError('Báo giá checkout đã hết hạn.')
+        return self

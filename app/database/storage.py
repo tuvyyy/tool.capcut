@@ -9,6 +9,7 @@ from app.core.state_machine import WorkflowError
 
 
 SCHEMA_VERSION = 11
+BILLING_TABLES = ('billing_receipts', 'billing_subscription_observations')
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -183,6 +184,8 @@ def _set_mode(db, mode, origin):
 
 def _split(db, mode, origin):
     other = 1 if mode == 'live' else 0
+    for table in BILLING_TABLES:
+        db.execute(f'DELETE FROM {table} WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM account_inspections WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM tasks WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM renewal_reviews WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
@@ -271,7 +274,8 @@ def restore(database, candidate):
         marker = _mode(active)
         if version not in range(2, SCHEMA_VERSION + 1) or marker is None or _mode(source) != marker:
             raise WorkflowError('Bản sao cần cùng phạm vi, nguồn dữ liệu và phiên bản schema được hỗ trợ.')
-    if version < SCHEMA_VERSION:
+        tables = {name for name, in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if version < SCHEMA_VERSION or not tables.issuperset(BILLING_TABLES):
         from app.database import Database
 
         with TemporaryDirectory(prefix='accre-restore-') as directory:
@@ -287,6 +291,10 @@ def _review_snapshot(db):
         FROM payment_reviews r JOIN payments p ON p.id=r.payment_id"""))
 
 
+def _billing_snapshot(db, table):
+    return set(db.execute(f'SELECT a.profile_key, b.* FROM {table} b JOIN accounts a ON a.id=b.account_id'))
+
+
 def _restore_current(database, candidate):
     database.engine.dispose()
     path = database.path.resolve()
@@ -298,7 +306,9 @@ def _restore_current(database, candidate):
         if version != SCHEMA_VERSION or marker is None or _mode(incoming) != marker:
             raise WorkflowError('Bản sao cần cùng phạm vi, nguồn dữ liệu và phiên bản schema.')
         if marker[0] == 'live' and (not _financial_snapshot(active).issubset(_financial_snapshot(incoming)) or
-                                    not _review_snapshot(active).issubset(_review_snapshot(incoming))):
+                                    not _review_snapshot(active).issubset(_review_snapshot(incoming)) or
+                                    any(not _billing_snapshot(active, table).issubset(_billing_snapshot(incoming, table))
+                                        for table in BILLING_TABLES)):
             raise WorkflowError('Bản sao sẽ làm lùi lịch sử thanh toán Live. Dữ liệu hiện tại được giữ để tránh giao dịch trùng.')
         safety = backup(path, _new_backup(path, 'before-restore'))
         with connection(path) as target:

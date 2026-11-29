@@ -146,6 +146,52 @@ class PaymentReview(Base):
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class ReceiptRecord(Base):
+    __tablename__ = 'billing_receipts'
+    __table_args__ = (
+        Index('billing_receipts_transaction', 'provider', 'transaction_id'),
+        Index('billing_receipts_invoice', 'provider', 'invoice_id'),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey('accounts.id'), index=True)
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey('payments.id'), index=True)
+    platform: Mapped[str] = mapped_column(String(25))
+    provider: Mapped[str] = mapped_column(String(60, collation='NOCASE'))
+    plan: Mapped[str] = mapped_column(String(60))
+    transaction_id: Mapped[str | None] = mapped_column(String(128))
+    invoice_id: Mapped[str | None] = mapped_column(String(128))
+    subscription_id: Mapped[str | None] = mapped_column(String(128))
+    amount_minor: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3))
+    transaction_at: Mapped[datetime | None] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(12))
+    evidence: Mapped[str] = mapped_column(Text)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class SubscriptionObservation(Base):
+    __tablename__ = 'billing_subscription_observations'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey('accounts.id'), index=True)
+    platform: Mapped[str] = mapped_column(String(25))
+    plan: Mapped[str] = mapped_column(String(60))
+    subscription_id: Mapped[str | None] = mapped_column(String(128))
+    source: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(12))
+    renewal_status: Mapped[str] = mapped_column(String(12))
+    cancellation: Mapped[str] = mapped_column(String(12))
+    cancellation_timing: Mapped[str] = mapped_column(String(12))
+    refunded: Mapped[bool | None] = mapped_column(Boolean)
+    started_on: Mapped[date | None] = mapped_column(Date)
+    expires_on: Mapped[date | None] = mapped_column(Date)
+    renewal_on: Mapped[date | None] = mapped_column(Date)
+    cancellation_on: Mapped[date | None] = mapped_column(Date)
+    evidence: Mapped[str] = mapped_column(Text)
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class Settings(Base):
     __tablename__ = 'settings'
 

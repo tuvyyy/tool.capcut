@@ -21,6 +21,7 @@ from app.providers.stripe_test_provider import StripeTestProvider
 from app.providers.subscription_provider import parse_subscription_fields
 from tools.background_account_checker import read_subscription_dom
 from app.services.checkout_engine import CheckoutEngine
+from app.services.payment_reconciliation import PaymentReconciliation
 from app.services.subscription_engine import SubscriptionEngine
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
@@ -157,6 +158,23 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         self.subscription['cancel_at_period_end'] = True
         engine.verify_cancellation(self.account.id, 'sub_fixture')
         self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_VERIFIED)
+
+    def test_restart_reads_back_effective_cancellation_without_resending(self):
+        self.invoice.update(payment_intent='pi_fixture', status_transitions={'paid_at': int(self.now.timestamp())})
+        self.paid()
+        receipt = PaymentReconciliation(self.workspace).history(self.account.id)[0]
+        self.assertEqual((receipt.transaction_id, receipt.invoice_id), ('pi_fixture', 'in_fixture'))
+        self.assertIsNotNone(receipt.transaction_at)
+        engine = SubscriptionEngine(self.workspace, self.provider)
+        engine.verify_active(self.account.id, 'sub_fixture')
+        engine.disable_renewal(self.account.id, 'sub_fixture', approved_email=self.account.email)
+        self.workspace.recover()
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_UNKNOWN)
+        self.subscription.update(status='canceled', ended_at=int(self.now.timestamp()))
+        engine.verify_cancellation(self.account.id, 'sub_fixture')
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_VERIFIED)
+        self.assertEqual(engine.history(self.account.id)[0].cancellation, 'EFFECTIVE')
+        self.assertEqual(len([request for request in self.requests if request[1]]), 1)
 
     def test_live_credentials_and_accounts_are_rejected(self):
         with self.assertRaises(WorkflowError):

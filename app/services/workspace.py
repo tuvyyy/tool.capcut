@@ -8,8 +8,11 @@ from app.core.offer_check import OBSERVED_OFFERS, OfferCheckStatus, account_offe
 from app.core.quote import FOREIGN_QUOTE, PERIODS, VND, currency_code
 from app.core.security import normalize_email, redact, required_evidence, safe_text
 from app.core.state_machine import OfferState, Platform, State, VERIFIED_CANCELLATION, WorkflowError, transition
-from app.models import Account, Activity, InspectionRecord, Payment, PaymentReview, RenewalReview, Settings, TaskRecord, utc_now
+from app.models import (Account, Activity, InspectionRecord, Payment, PaymentReview, RenewalReview, Settings,
+                        SubscriptionObservation, TaskRecord, utc_now)
 from app.providers.base_provider import OfferOrigin, OfferProvider, PaymentResult
+from app.providers.subscription_provider import CancellationStatus, SubscriptionSource
+from app.services.payment_reconciliation import UNRESOLVED_PAYMENTS, record_receipt
 
 
 def log(session, category, message, level='INFO', *, account_id=None, worker_id=None, task_id=None):
@@ -460,36 +463,51 @@ class Workspace:
         self._resolve_payment(payment_id, result)
 
     def _resolve_payment(self, payment_id, result, observed_email=None):
+        with self.db.write() as session:
+            payment = get(session, Payment, payment_id)
+            account = get(session, Account, payment.account_id)
+            self._apply_payment_result(session, payment, account, result, observed_email)
+
+    def _apply_payment_result(self, session, payment, account, result, observed_email=None):
         targets = {'PAID': State.PAID, 'FAILED': State.PAYMENT_FAILED, 'UNKNOWN': State.PAYMENT_UNKNOWN,
                    'REVIEW': State.MANUAL_REVIEW}
         if result.outcome not in targets:
             raise WorkflowError('Kết quả thanh toán không hợp lệ.')
         evidence = required_evidence(result.evidence)
         actual = validate_money(result.amount) if result.outcome == 'PAID' else None
-        with self.db.write() as session:
-            payment = get(session, Payment, payment_id)
-            if payment.status not in {'PROCESSING', 'UNKNOWN'}:
-                raise WorkflowError('Giao dịch đã được đối soát hoặc chưa bắt đầu.')
-            account = get(session, Account, payment.account_id)
-            if observed_email is not None and (account.demo or observed_email != account.email):
-                raise WorkflowError('Email đã đối chiếu không khớp tài khoản Live.')
-            if result.receipt_id:
-                other = session.scalar(select(Payment.id).where(Payment.receipt_id == result.receipt_id,
-                                                                Payment.id != payment.id))
-                if other is not None:
-                    raise WorkflowError('Biên nhận đã được dùng cho giao dịch khác.')
-                payment.receipt_id = result.receipt_id
-                payment.subscription_id = result.subscription_id
-            if account.state != targets[result.outcome]:
-                transition(account, targets[result.outcome])
-            payment.status = 'UNKNOWN' if result.outcome == 'REVIEW' else result.outcome
-            payment.evidence, payment.actual_amount, payment.reconciled_at = evidence, actual, utc_now()
-            session.add(PaymentReview(payment_id=payment.id, outcome=result.outcome, evidence=evidence, amount=actual))
-            summary = f'Giao dịch #{payment.id} · {result.outcome}.'
-            if actual is not None and actual != payment.amount:
-                summary += ' Số tiền đối soát khác giá đã giữ.'
-            log(session, 'Thanh toán', summary, 'INFO' if result.outcome == 'PAID' and actual == payment.amount else 'WARNING',
-                account_id=account.id)
+        if payment.status not in UNRESOLVED_PAYMENTS:
+            raise WorkflowError('Giao dịch đã được đối soát hoặc chưa bắt đầu.')
+        if observed_email is not None and (account.demo or observed_email != account.email):
+            raise WorkflowError('Email đã đối chiếu không khớp tài khoản Live.')
+        if result.receipt_id:
+            other = session.scalar(select(Payment.id).where(Payment.receipt_id == result.receipt_id,
+                                                            Payment.id != payment.id))
+            if other is not None:
+                raise WorkflowError('Biên nhận đã được dùng cho giao dịch khác.')
+            payment.receipt_id = result.receipt_id
+            payment.subscription_id = result.subscription_id
+        if result.receipt:
+            receipt = result.receipt.checked()
+            if (not account.demo or not payment.checkout_session_id or receipt.status != result.outcome
+                    or (receipt.invoice_id or receipt.transaction_id) != result.receipt_id
+                    or receipt.subscription_id != result.subscription_id or receipt.amount_minor != actual
+                    or actual != payment.amount or receipt.currency != account.offer_currency
+                    or receipt.plan != account.plan or receipt.platform != account.platform):
+                raise WorkflowError('Chi tiết biên nhận không khớp kết quả checkout thử nghiệm.')
+            record_receipt(session, account, receipt, payment.id)
+        if result.outcome == 'UNKNOWN' and payment.status == 'UNKNOWN' and payment.evidence == evidence:
+            return
+        target = targets[result.outcome]
+        if account.state != target and not (target == State.PAYMENT_UNKNOWN and account.state == State.MANUAL_REVIEW):
+            transition(account, target)
+        payment.status = 'UNKNOWN' if result.outcome == 'REVIEW' else result.outcome
+        payment.evidence, payment.actual_amount, payment.reconciled_at = evidence, actual, utc_now()
+        session.add(PaymentReview(payment_id=payment.id, outcome=result.outcome, evidence=evidence, amount=actual))
+        summary = f'Giao dịch #{payment.id} · {result.outcome}.'
+        if actual is not None and actual != payment.amount:
+            summary += ' Số tiền đối soát khác giá đã giữ.'
+        log(session, 'Thanh toán', summary, 'INFO' if result.outcome == 'PAID' and actual == payment.amount else 'WARNING',
+            account_id=account.id)
 
     def recover(self):
         with self.db.write() as session:
@@ -507,50 +525,61 @@ class Workspace:
                 payment.evidence = 'Phiên trước kết thúc khi giao dịch còn đang xử lý.'
                 session.add(PaymentReview(payment_id=payment.id, outcome='UNKNOWN', evidence=payment.evidence))
                 log(session, 'Khôi phục', f'Giao dịch #{payment.id} cần đối soát.', 'WARNING', account_id=payment.account_id)
+            cancelling = session.scalars(select(Account).where(Account.demo.is_(True), Account.archived.is_(False),
+                Account.state == State.CANCEL_PENDING,
+                exists().where(SubscriptionObservation.account_id == Account.id,
+                               SubscriptionObservation.source == SubscriptionSource.SANDBOX_PROVIDER,
+                               SubscriptionObservation.cancellation == CancellationStatus.REQUESTED)))
+            for account in cancelling:
+                self._apply_subscription(session, account, State.CANCEL_UNKNOWN,
+                                         'Phiên trước kết thúc khi yêu cầu thử nghiệm còn chờ xác minh.')
             return len(processing)
 
     def subscription(self, account_id, target, evidence='', activated=None, expires=None):
+        with self.db.write() as session:
+            account = get(session, Account, account_id)
+            self._apply_subscription(session, account, target, evidence, activated, expires)
+
+    def _apply_subscription(self, session, account, target, evidence='', activated=None, expires=None):
         valid = {State.PRO_VERIFIED, State.PRO_NOT_VERIFIED, State.CANCEL_PENDING, State.CANCEL_VERIFIED,
                  State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.COMPLETED}
         if target not in valid:
             raise WorkflowError('Trạng thái gói đăng ký không hợp lệ.')
-        with self.db.write() as session:
-            account = get(session, Account, account_id)
-            if account.archived:
-                raise WorkflowError('Tài khoản đang lưu trữ.')
-            if target == State.PRO_VERIFIED:
-                if not activated or not expires or activated > local_day() or expires < activated:
-                    raise WorkflowError('Cần ngày kích hoạt và ngày hết hạn hợp lệ.')
-                account.activated_on, account.expires_on = activated, expires
-            if target == State.CANCEL_VERIFIED:
-                account.cancel_evidence = required_evidence(evidence)
-                account.cancel_verified_at = utc_now()
-                if expires:
-                    if not account.activated_on or expires < account.activated_on:
-                        raise WorkflowError('Ngày hết hạn phải từ ngày kích hoạt trở đi.')
-                    account.expires_on = expires
-                self._save_renewal(session, account, 'OFF', None, account.cancel_evidence)
-            elif target == State.CANCEL_UNKNOWN:
-                self._save_renewal(session, account, 'UNKNOWN', account.renewal_on, safe_text(evidence))
-            elif target == State.CANCEL_PENDING:
-                session.add(RenewalReview(account_id=account.id, status='REQUESTED', renewal_on=account.renewal_on,
-                                          evidence=safe_text(evidence) or 'Đã ghi nhận yêu cầu hủy gia hạn.'))
-            elif target == State.CANCEL_FAILED:
-                session.add(RenewalReview(account_id=account.id, status='FAILED', renewal_on=account.renewal_on,
-                                          evidence=safe_text(evidence)))
-            if target == State.COMPLETED:
-                if account.renewal_status != 'OFF':
-                    raise WorkflowError('Cần bằng chứng xác minh tự gia hạn đã tắt.')
-                paid = session.scalar(select(Payment.id).where(Payment.account_id == account.id, Payment.status == 'PAID',
-                                                               Payment.actual_amount.is_not(None)).limit(1))
-                if paid is None:
-                    raise WorkflowError('Cần giao dịch thanh toán đã đối soát để hoàn tất.')
-                if not account.activated_on or not account.expires_on or account.expires_on < account.activated_on:
-                    raise WorkflowError('Cần ngày kích hoạt Pro và ngày hết hạn hợp lệ.')
-            transition(account, target)
-            log(session, 'Gói đăng ký', f'Đã cập nhật {target}.',
-                'WARNING' if target in {State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.PRO_NOT_VERIFIED} else 'INFO',
-                account_id=account.id)
+        if account.archived:
+            raise WorkflowError('Tài khoản đang lưu trữ.')
+        if target == State.PRO_VERIFIED:
+            if not activated or not expires or activated > local_day() or expires < activated:
+                raise WorkflowError('Cần ngày kích hoạt và ngày hết hạn hợp lệ.')
+            account.activated_on, account.expires_on = activated, expires
+        if target == State.CANCEL_VERIFIED:
+            account.cancel_evidence = required_evidence(evidence)
+            account.cancel_verified_at = utc_now()
+            if expires:
+                if not account.activated_on or expires < account.activated_on:
+                    raise WorkflowError('Ngày hết hạn phải từ ngày kích hoạt trở đi.')
+                account.expires_on = expires
+            self._save_renewal(session, account, 'OFF', None, account.cancel_evidence)
+        elif target == State.CANCEL_UNKNOWN:
+            self._save_renewal(session, account, 'UNKNOWN', account.renewal_on, safe_text(evidence))
+        elif target == State.CANCEL_PENDING:
+            session.add(RenewalReview(account_id=account.id, status='REQUESTED', renewal_on=account.renewal_on,
+                                      evidence=safe_text(evidence) or 'Đã ghi nhận yêu cầu hủy gia hạn.'))
+        elif target == State.CANCEL_FAILED:
+            session.add(RenewalReview(account_id=account.id, status='FAILED', renewal_on=account.renewal_on,
+                                      evidence=safe_text(evidence)))
+        if target == State.COMPLETED:
+            if account.renewal_status != 'OFF':
+                raise WorkflowError('Cần bằng chứng xác minh tự gia hạn đã tắt.')
+            paid = session.scalar(select(Payment.id).where(Payment.account_id == account.id, Payment.status == 'PAID',
+                                                           Payment.actual_amount.is_not(None)).limit(1))
+            if paid is None:
+                raise WorkflowError('Cần giao dịch thanh toán đã đối soát để hoàn tất.')
+            if not account.activated_on or not account.expires_on or account.expires_on < account.activated_on:
+                raise WorkflowError('Cần ngày kích hoạt Pro và ngày hết hạn hợp lệ.')
+        transition(account, target)
+        log(session, 'Gói đăng ký', f'Đã cập nhật {target}.',
+            'WARNING' if target in {State.CANCEL_FAILED, State.CANCEL_UNKNOWN, State.PRO_NOT_VERIFIED} else 'INFO',
+            account_id=account.id)
 
     @staticmethod
     def _save_renewal(session, account, status, renewal_on, evidence):

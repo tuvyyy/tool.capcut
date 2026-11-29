@@ -6,12 +6,17 @@ from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QScrollArea, QTa
 
 from app.core.quote import PERIODS
 from app.core.state_machine import OfferState, State
+from app.providers.subscription_provider import SubscriptionSource
+from app.services.payment_reconciliation import PaymentReconciliation
+from app.services.subscription_engine import SubscriptionEngine
 from app.services.tasks import TaskStore
 from app.ui.common import (RowsModel, button, cancellation_label, choices, date_text, label, money, numeric, pill,
                            quote_money, row, status, task_status, time_text)
 from app.ui.offers import edit_offer
-from app.ui.payments import prepare_stripe_test
-from app.ui.subscriptions import read_live_subscription, review_renewal, subscription_actions
+from app.ui.payments import RECEIPT_LABELS, import_structured_receipt, prepare_stripe_test, receipt_amount
+from app.ui.subscriptions import (CANCELLATION_LABELS, RENEWAL_LABELS, SUBSCRIPTION_LABELS, TIMING_LABELS,
+                                  observe_platform_subscription, read_live_subscription, review_renewal,
+                                  subscription_actions)
 
 
 STATISTICS = OrderedDict([
@@ -326,6 +331,10 @@ class Drawer(QScrollArea):
 
         # Contextual workflow buttons (only when applicable)
         extra_actions = []
+        if not account.demo and not account.archived:
+            extra_actions.extend((button('Nhập biên nhận JSON', lambda: window.run(
+                lambda: import_structured_receipt(window, item))), button('Ghi trạng thái gói', lambda: window.run(
+                lambda: observe_platform_subscription(window, account)))))
         if subscription_actions(account, payment):
             extra_actions.append(button('Xác minh gói / tắt gia hạn', lambda: window.verify_item(item), True))
         if cancellation_label(account) != '—' and not account.archived:
@@ -350,6 +359,37 @@ class Drawer(QScrollArea):
                     f'#{record.id} · {status(record.status)} · {money(record.amount)} · {time_text(record.created_at)}\n'
                     f'Thực trả: {money(record.actual_amount)} · {record.evidence or "—"}', 'muted', True))
             layout.addWidget(pay_card)
+
+        receipts = PaymentReconciliation(window.workspace).history(account.id)
+        if receipts:
+            receipt_card, receipt_box = _card('Biên nhận', spacing=5)
+            for receipt in receipts[:8]:
+                references = [f'{title} {value}' for title, value in (
+                    ('Giao dịch', receipt.transaction_id), ('Hóa đơn', receipt.invoice_id),
+                    ('Subscription', receipt.subscription_id), ('AccRe #', receipt.payment_id)) if value]
+                receipt_box.addWidget(label(
+                    f'{receipt.provider} · {receipt.plan} · {RECEIPT_LABELS[receipt.status]}\n'
+                    f'{receipt_amount(receipt.amount_minor, receipt.currency)} · {time_text(receipt.transaction_at, full=True)}\n'
+                    f'{" · ".join(references)}\n{receipt.evidence}', 'muted', True))
+            layout.addWidget(receipt_card)
+
+        observations = SubscriptionEngine(window.workspace).history(account.id)
+        if observations:
+            sub_card, sub_box = _card('Bằng chứng trạng thái gói', spacing=5)
+            for observed in observations[:8]:
+                source = 'Provider thử nghiệm' if observed.source == SubscriptionSource.SANDBOX_PROVIDER else 'Người dùng đối chiếu'
+                details = [CANCELLATION_LABELS[observed.cancellation]]
+                if observed.cancellation_on:
+                    details.append(f'{TIMING_LABELS[observed.cancellation_timing]} · {date_text(observed.cancellation_on)}')
+                if observed.refunded is not None:
+                    details.append('Đã hoàn tiền' if observed.refunded else 'Chưa hoàn tiền')
+                dates = [f'{title} {date_text(value)}' for title, value in (
+                    ('Kích hoạt', observed.started_on), ('Hết kỳ', observed.expires_on), ('Gia hạn', observed.renewal_on)) if value]
+                sub_box.addWidget(label(
+                    f'{observed.platform} · {observed.plan} · {source} · {time_text(observed.observed_at, full=True)}\n'
+                    f'{SUBSCRIPTION_LABELS[observed.status]} · Gia hạn {RENEWAL_LABELS[observed.renewal_status].lower()}'
+                    f' · {" · ".join(details + dates)}\n{observed.evidence}', 'muted', True))
+            layout.addWidget(sub_card)
 
         payment_reviews = window.workspace.payment_reviews(account.id)
         if payment_reviews:
