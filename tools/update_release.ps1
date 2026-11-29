@@ -122,6 +122,8 @@ try {
         '--name', 'AccRe-CapCut-Manager-V4.3', '--icon', (Join-Path $workspaceRoot 'assets\accre.ico'),
         '--distpath', $stagingDirectory, '--workpath', 'build\release-work', '--specpath', 'build',
         '--collect-data', 'tzdata', '--collect-data', 'playwright',
+        '--add-data', "${workspaceRoot}\assets\accre.ico:assets",
+        '--add-data', "${workspaceRoot}\assets\capcut.ico:assets",
         '--add-data', "${buildStamp}:.", 'main.py'
     )
     & $pythonPath @buildArguments

@@ -1,8 +1,8 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QItemSelectionModel, QSettings, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtCore import QByteArray, QItemSelectionModel, QSettings, QSize, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -29,23 +29,7 @@ from app.ui.workflow import NextStep, WorkflowPanel, next_step
 from app.version import version_info
 
 
-def app_mark():
-    image = QPixmap(48, 48)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    fill = QLinearGradient(4, 2, 43, 46)
-    fill.setColorAt(0, QColor('#7d83ff'))
-    fill.setColorAt(1, QColor('#4b4dcf'))
-    painter.setBrush(fill)
-    painter.drawRoundedRect(2, 2, 44, 44, 12, 12)
-    painter.setPen(QPen(QColor('#ffffff'), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.drawLine(24, 13, 14, 34)
-    painter.drawLine(24, 13, 34, 34)
-    painter.drawLine(17.5, 27.5, 30.5, 27.5)
-    painter.end()
-    return image
+ASSETS = Path(__file__).resolve().parents[2] / 'assets'
 
 
 class MainWindow(QMainWindow):
@@ -74,7 +58,7 @@ class MainWindow(QMainWindow):
         self.last_counts = None
         self.scope_epoch = 0
         self.setWindowTitle('AccRe — CapCut Manager V4')
-        self.setWindowIcon(QIcon(app_mark()))
+        self.setWindowIcon(QIcon(str(ASSETS / 'accre.ico')))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(1400, 820)
         self.setMinimumSize(940, 560)
@@ -148,7 +132,9 @@ class MainWindow(QMainWindow):
         line = row(10)
         line.setContentsMargins(16, 9, 12, 9)
         mark = label()
-        mark.setPixmap(app_mark().scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        mark.setAccessibleName('CapCut')
+        logo = QIcon(str(ASSETS / 'capcut.ico'))
+        mark.setPixmap(logo.pixmap(QSize(34, 34), mark.devicePixelRatioF()))
         line.addWidget(mark)
         line.addWidget(label('AccRe', 'brand'))
         release_badge = QToolButton()

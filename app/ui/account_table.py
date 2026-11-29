@@ -448,9 +448,9 @@ def _tone_palette(colors, tone):
         'success': (colors.get('success_bg', '#ecfdf5'), colors.get('teal', '#059669'), colors.get('success_border', '#a7f3d0')),
         'warn': (colors.get('mark', '#fffbeb'), colors.get('warn', '#b45309'), colors.get('warn_border', '#fde68a')),
         'danger': (colors.get('danger_bg', '#fef2f2'), colors.get('danger', '#dc2626'), colors.get('danger_border', '#fecaca')),
-        'info': (colors.get('badge_bg', '#eff6ff'), colors.get('badge_fg', '#1d4ed8'), colors.get('badge_border', '#bfdbfe')),
-        'queued': (colors.get('neutral_bg', '#f8fafc'), colors.get('accent', '#2563eb'), colors.get('badge_border', '#bfdbfe')),
-        'pro': (colors.get('pro_bg', '#f5f3ff'), colors.get('pro_fg', '#7c3aed'), colors.get('pro_border', '#ddd6fe')),
+        'info': (colors.get('badge_bg', '#e1f3f1'), colors.get('badge_fg', '#135e59'), colors.get('badge_border', '#b5dbd5')),
+        'queued': (colors.get('neutral_bg', '#f8fafc'), colors.get('accent', '#0f766e'), colors.get('badge_border', '#b5dbd5')),
+        'pro': (colors.get('pro_bg', '#eaf4fc'), colors.get('pro_fg', '#24558a'), colors.get('pro_border', '#c8dfef')),
         'free': (colors.get('free_bg', '#f1f5f9'), colors.get('free_fg', '#334155'), colors.get('free_border', '#e2e8f0')),
         'neutral': (colors.get('neutral_bg', '#f8fafc'), colors.get('neutral_fg', '#64748b'), colors.get('neutral_border', '#e2e8f0')),
     }

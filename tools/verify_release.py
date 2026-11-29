@@ -7,6 +7,7 @@ from types import CodeType
 from PyInstaller.archive.readers import CArchiveReader
 
 
+REQUIRED_ASSETS = ('assets/accre.ico', 'assets/capcut.ico')
 REQUIRED_CODE = {
     'app.services.auth_engine': ('AuthenticationEngine',),
     'app.services.credential_vault': ('CredentialVault',),
@@ -44,6 +45,8 @@ def verify(executable, commit):
     stamp = 'accre-build-commit.txt'
     if stamp not in archive.toc or archive.extract(stamp).decode('ascii').strip() != commit:
         failures.append('build commit resource')
+    resources = {name.replace('\\', '/') for name in archive.toc}
+    failures.extend(name for name in REQUIRED_ASSETS if name not in resources)
     for module, expected in REQUIRED_CODE.items():
         if module not in pyz.toc:
             failures.append(module)
@@ -52,7 +55,7 @@ def verify(executable, commit):
         failures.extend(f'{module}.{name}' for name in sorted(missing))
     if failures:
         raise SystemExit('Release verification failed: ' + ', '.join(failures))
-    print(f'PASS packaged commit and {len(REQUIRED_CODE)} modules in {executable}')
+    print(f'PASS packaged commit, {len(REQUIRED_CODE)} modules and {len(REQUIRED_ASSETS)} icons in {executable}')
 
 
 if __name__ == '__main__':
