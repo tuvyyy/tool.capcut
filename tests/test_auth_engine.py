@@ -119,14 +119,15 @@ class AuthEngineTests(unittest.TestCase):
         ))
         store.finished(t1, account.id, 'W01', 'SUCCESS', 'OK', priced)
 
-        # 2. Newer read fails -> stale old prices must be explicitly prefixed 'Cũ · '
+        # 2. Newer read fails -> stale old prices must NEVER be shown on the live table
         t2 = store.prepare([account.id], 'CHECK_OFFER')[0][0]
         store.finished(t2, account.id, 'W01', 'FAILED', 'TIMEOUT · PAGE_LOADED')
         inspections = self.workspace.latest_inspections()
         row_stale = build_rows([account], {}, self.workspace.latest_tasks(), inspections)[0]
         self.assertTrue(row_stale.is_stale)
-        self.assertTrue(row_stale.text[5].startswith('Cũ · '))
-        self.assertTrue(row_stale.text[6].startswith('Cũ · '))
+        self.assertEqual(row_stale.text[4], 'Chưa đọc tự động')
+        self.assertEqual(row_stale.text[5], '—')
+        self.assertEqual(row_stale.text[6], '—')
 
         # 3. Newer read succeeds with purchase_price=None, renewal_price=None, price_scope=UNKNOWN
         t3 = store.prepare([account.id], 'CHECK_OFFER')[0][0]

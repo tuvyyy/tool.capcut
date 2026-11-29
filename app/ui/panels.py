@@ -270,12 +270,12 @@ class Drawer(QScrollArea):
         # Contextual alerts (only shown when actually relevant)
         if not account.demo and account.checkout_access_status == 'RESTRICTED':
             layout.addWidget(label('Checkout đang bị CapCut hạn chế (phiên đăng nhập vẫn được kiểm tra riêng).', 'warning', True))
-        if item.inspection:
+        if item.inspection and item.is_stale:
+            attempt_detail = getattr(item.inspection, 'latest_attempt_detail', '')
+            if attempt_detail:
+                layout.addWidget(label(f'Lượt kiểm tra gần nhất chưa đọc được dữ liệu: {attempt_detail}', 'warning', True))
+        elif item.inspection:
             read = item.inspection
-            if item.is_stale:
-                layout.addWidget(label(
-                    f'Dữ liệu cũ từ {time_text(read.checked_at, True)} · {getattr(read, "latest_attempt_detail", "")}',
-                    'warning', True))
             if read.checkout_reason:
                 layout.addWidget(label(read.checkout_reason, 'warning', True))
             if read.identity_level == 'MASKED_EMAIL':
@@ -283,8 +283,8 @@ class Drawer(QScrollArea):
                     'Email bị che (MASKED_EMAIL) — chỉ dùng để đọc thông tin, không dùng làm căn cứ thanh toán.',
                     'warning', True))
 
-            # Card 2: Observed reading
-            read_card, read_box = _card('Kết quả đọc trước (DỮ LIỆU CŨ)' if item.is_stale else 'Kết quả đọc gần nhất')
+            # Card 2: Observed reading (fresh live result only)
+            read_card, read_box = _card('Kết quả thực tế mới nhất')
             observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
             identity_text = ' · '.join(bit for bit in (
                 read.observed_identity,
@@ -294,7 +294,7 @@ class Drawer(QScrollArea):
             self._add_kv_form(read_box, [
                 ('Trạng thái phiên', status(read.session_status)),
                 ('Tên gói', read.plan or 'UNKNOWN'),
-                ('Ưu đãi', 'Có ưu đãi' if read.promotion == 'FOUND' else ('Không có ưu đãi' if read.promotion == 'ABSENT' else 'UNKNOWN')),
+                ('Ưu đãi', 'Có ưu đãi' if read.promotion == 'FOUND' else ('Không có ưu đãi' if read.promotion == 'ABSENT' else ('Đã có Pro' if read.membership in {'PRO', 'ULTRA', 'TEAMS'} else 'Chưa thấy ưu đãi'))),
                 ('Giá quan sát', quote_money(observed_price, read.currency)),
                 ('Giá gốc / gia hạn', f'{quote_money(read.original_price, read.currency)}  /  {quote_money(read.renewal_price, read.currency)}'),
                 ('Tiền tệ / Chu kỳ', f'{read.currency or "UNKNOWN"}  ·  {PERIODS.get(read.period, "UNKNOWN") if read.period else "UNKNOWN"}'),
@@ -307,15 +307,6 @@ class Drawer(QScrollArea):
                 ('Nguồn dữ liệu', read.source),
                 ('Kiểm tra lúc', time_text(read.checked_at, True)),
             ])
-            last_priced = getattr(read, 'last_priced', None)
-            if last_priced is not None:
-                prev_buy = quote_money(last_priced.purchase_price if last_priced.purchase_price is not None else last_priced.offer_price,
-                                       last_priced.currency)
-                prev_ren = quote_money(last_priced.renewal_price, last_priced.currency)
-                read_box.addWidget(label(
-                    f'Lịch sử giá đọc trước (dữ liệu cũ lúc {time_text(last_priced.checked_at, True)}, không phải lượt mới nhất): '
-                    f'{prev_buy} / gia hạn {prev_ren}.',
-                    'warning', True))
             layout.addWidget(read_card)
 
         # Card 3: Local metadata / saved quote (only non-empty items)
