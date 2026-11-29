@@ -202,7 +202,17 @@ class TaskManager(QObject):
                 with self.condition:
                     self.latest[account] = ('RUNNING', kind, stage)
                 self.changed.emit()
-            token = CancellationToken(self.stopped, timeout, progress)
+            effective_timeout = timeout
+            if kind == 'SETUP_SESSION':
+                effective_timeout = max(timeout, 120)
+            elif kind == 'CHECK_OFFER' and workspace.demo is False:
+                try:
+                    acct = workspace.account(account)
+                    if getattr(acct, 'auth_method', 'AUTO') == 'OWNER_INTERACTIVE':
+                        effective_timeout = max(timeout, 120)
+                except WorkflowError:
+                    pass
+            token = CancellationToken(self.stopped, effective_timeout, progress)
             status, detail, *inspection = self._execute(workspace, store, identifier, account, kind, worker_id, token)
             if status == 'SUCCESS' and inspection:
                 token.report('DATA_SAVED')
@@ -234,7 +244,8 @@ class TaskManager(QObject):
             stage = getattr(token, 'failure_stage', '') or token.stage or 'WORKER'
             return 'FAILED', f'TIMEOUT · {stage} · {str(error) or "Tác vụ vượt thời gian cho phép."}'
         except VerificationRequired as error:
-            status = 'NEEDS_LOGIN' if error.reason in {'NEEDS_LOGIN', 'PROFILE_NOT_CREATED', 'EXPIRED'} else 'VERIFICATION_REQUIRED'
+            status = ('NEEDS_LOGIN' if error.reason in {'NEEDS_LOGIN', 'PROFILE_NOT_CREATED', 'EXPIRED', 'NO_AUTH_SOURCE'}
+                      else 'VERIFICATION_REQUIRED')
             return status, f'{error.reason} · {error}'
         except RetryableInspectionError as error:
             return 'FAILED', f'SOURCE_UNAVAILABLE · {str(error) or "Nguồn dữ liệu tạm thời gián đoạn."}'

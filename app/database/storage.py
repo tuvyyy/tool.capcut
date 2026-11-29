@@ -8,7 +8,7 @@ from uuid import uuid4
 from app.core.state_machine import WorkflowError
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -68,6 +68,9 @@ V11_TASK_COLUMNS = {
     'stage': "VARCHAR(24) NOT NULL DEFAULT ''",
     'stage_elapsed_ms': 'INTEGER NOT NULL DEFAULT 0',
     'failure_stage': "VARCHAR(24) NOT NULL DEFAULT ''",
+}
+V12_ACCOUNT_COLUMNS = {
+    'auth_method': "VARCHAR(24) NOT NULL DEFAULT 'AUTO'",
 }
 
 
@@ -137,6 +140,8 @@ def migrate_schema(path):
                 tables['accounts'].update(V11_ACCOUNT_COLUMNS)
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks' AND type='table'").fetchone():
                     tables['tasks'] = V11_TASK_COLUMNS
+            if version < 12:
+                tables['accounts'].update(V12_ACCOUNT_COLUMNS)
             has_inspections = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspections'"
             ).fetchone()

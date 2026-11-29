@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 from playwright.sync_api import sync_playwright
 
 from app.core.task_manager import CancellationToken, TaskManager
-from app.database.storage import connection, migrate_schema, open_scopes
+from app.database.storage import SCHEMA_VERSION, connection, migrate_schema, open_scopes
 from app.providers.capcut_live_provider import CapCutLiveProvider
 from app.providers.inspection_provider import VerificationRequired
 from app.services.inspection_progress import InspectionProgress
@@ -42,9 +42,9 @@ class OnboardingTests(unittest.TestCase):
         migrate_schema(path)
         migrate_schema(path)
         with connection(path, True) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(db.execute('SELECT * FROM accounts').fetchone(),
-                (3, 'profile-existing', 'uid-existing', 'RESTRICTED', 'SESSION_UNKNOWN', 'UNKNOWN', None))
+                (3, 'profile-existing', 'uid-existing', 'RESTRICTED', 'SESSION_UNKNOWN', 'UNKNOWN', None, 'AUTO'))
             self.assertEqual(db.execute('SELECT * FROM tasks').fetchone(), ('original', 'SUCCESS', '', 0, ''))
 
     def test_completed_read_survives_cleanup_but_late_read_and_stop_do_not(self):

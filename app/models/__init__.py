@@ -22,6 +22,7 @@ class Account(Base):
     session_state: Mapped[str] = mapped_column(String(24), default='PROFILE_NOT_CREATED')
     session_browser: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
     session_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    auth_method: Mapped[str] = mapped_column(String(24), default='AUTO')
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(254), unique=True)

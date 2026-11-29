@@ -238,11 +238,16 @@ class Drawer(QScrollArea):
             quick.addWidget(button('Đọc gói', lambda: window.run(lambda: read_live_subscription(window, account))))
             quick.addWidget(button('Sửa', lambda: window.edit_records([account])))
             head_box.addLayout(quick)
+            auth_row = row(6)
             setup = button('Thiết lập phiên đăng nhập', lambda: window.setup_account_session(account),
                            tip='Đăng nhập lần đầu. AccRe tự lưu và kiểm tra lại hồ sơ bằng headless.')
             setup.setEnabled(not window.tasks.busy)
-            head_box.addWidget(setup)
+            auth_row.addWidget(setup)
+            auth_row.addWidget(button('Thiết lập xác thực', lambda: window.configure_auth(account),
+                                      tip='Chọn phương thức xác thực và lưu mật khẩu an toàn trong Windows Credential Manager.'))
+            head_box.addLayout(auth_row)
             head_box.addWidget(label(f'{status(account.session_state)} · {account.session_browser}', 'muted', True))
+            head_box.addWidget(label(window.auth_summary_text(account), 'muted', True))
             secondary = row(6)
             close = button('Đóng phiên', lambda: window.browser.close(account.id))
             close.setEnabled(account.id in window.browser.sessions() and window.browser.state(account.id) != 'CLOSING')
@@ -279,7 +284,7 @@ class Drawer(QScrollArea):
                     'warning', True))
 
             # Card 2: Observed reading
-            read_card, read_box = _card('Kết quả đọc gần nhất')
+            read_card, read_box = _card('Kết quả đọc trước (DỮ LIỆU CŨ)' if item.is_stale else 'Kết quả đọc gần nhất')
             observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
             identity_text = ' · '.join(bit for bit in (
                 read.observed_identity,
@@ -302,6 +307,15 @@ class Drawer(QScrollArea):
                 ('Nguồn dữ liệu', read.source),
                 ('Kiểm tra lúc', time_text(read.checked_at, True)),
             ])
+            last_priced = getattr(read, 'last_priced', None)
+            if last_priced is not None:
+                prev_buy = quote_money(last_priced.purchase_price if last_priced.purchase_price is not None else last_priced.offer_price,
+                                       last_priced.currency)
+                prev_ren = quote_money(last_priced.renewal_price, last_priced.currency)
+                read_box.addWidget(label(
+                    f'Lịch sử giá đọc trước (dữ liệu cũ lúc {time_text(last_priced.checked_at, True)}, không phải lượt mới nhất): '
+                    f'{prev_buy} / gia hạn {prev_ren}.',
+                    'warning', True))
             layout.addWidget(read_card)
 
         # Card 3: Local metadata / saved quote (only non-empty items)

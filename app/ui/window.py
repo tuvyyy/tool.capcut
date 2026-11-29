@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QItemSelectionModel, QSettings, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from app.core.offer_check import offer_payment_block
@@ -67,14 +67,14 @@ class MainWindow(QMainWindow):
         self.setWindowTitle('AccRe — CapCut Manager V4')
         self.setWindowIcon(QIcon(app_mark()))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.resize(1320, 780)
-        self.setMinimumSize(850, 480)
+        self.resize(1400, 820)
+        self.setMinimumSize(940, 560)
 
         root = QWidget()
         root.setObjectName('stage')
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(18, 14, 18, 14)
+        outer.setContentsMargins(16, 12, 16, 12)
         outer.setSpacing(10)
         outer.addWidget(self.make_header())
         self.scope_index = self.scope.currentIndex()
@@ -89,16 +89,16 @@ class MainWindow(QMainWindow):
         self.risk_hint = label('', 'warningStrip', True)
         self.risk_hint.hide()
         outer.addWidget(self.risk_hint)
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(8)
         self.splitter.addWidget(self.make_accounts())
         self.logs = LogPanel(self)
-        self.logs.hide()
         self.splitter.addWidget(self.logs)
-        self.splitter.setStretchFactor(0, 5)
-        self.splitter.setStretchFactor(1, 2)
-        self.splitter.setSizes([520, 180])
+        self.splitter.setStretchFactor(0, 7)
+        self.splitter.setStretchFactor(1, 3)
+        self.splitter.setSizes([965, 400])
+        self.logs_button.setChecked(True)
         outer.addWidget(self.splitter, 1)
         self.drawer = Drawer(self)
         self.drawer.setParent(root)
@@ -167,17 +167,31 @@ class MainWindow(QMainWindow):
         self.logs.setVisible(visible)
         self.logs_button.setChecked(visible)
         if visible:
-            self.splitter.setSizes([max(260, self.height() - 360), 190])
+            if self.splitter.orientation() == Qt.Orientation.Horizontal:
+                self.splitter.setSizes([max(620, int(self.width() * 0.68)), max(340, int(self.width() * 0.30))])
+            else:
+                self.splitter.setSizes([max(260, int(self.height() * 0.56)), max(220, int(self.height() * 0.40))])
+
+    def toggle_log_layout(self):
+        horizontal = self.splitter.orientation() == Qt.Orientation.Horizontal
+        if horizontal:
+            self.splitter.setOrientation(Qt.Orientation.Vertical)
+            self.logs.set_compact_mode(False)
+            self.splitter.setSizes([max(260, int(self.height() * 0.55)), max(230, int(self.height() * 0.42))])
+        else:
+            self.splitter.setOrientation(Qt.Orientation.Horizontal)
+            self.logs.set_compact_mode(True)
+            self.splitter.setSizes([max(620, int(self.width() * 0.68)), max(340, int(self.width() * 0.30))])
 
     def make_accounts(self):
         pane = QFrame()
         pane.setObjectName('surfaceCard')
         layout = QVBoxLayout(pane)
         layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
         self.actions = {}
 
-        # Primary bar: Start + Import/Add on left, Search + Filter + Export/Columns on right
+        # Row 1: Primary execution + account actions
         primary = row(8)
         self.start = button('Bắt đầu', self.start_tasks, True)
         primary.addWidget(self.start)
@@ -187,30 +201,33 @@ class MainWindow(QMainWindow):
                             'CHECK_OFFER' if not self.demo else None)
         self.kind.currentIndexChanged.connect(self.update_execution)
         self.kind.setToolTip('Chạy cho dòng đã chọn hoặc toàn bộ tài khoản đang hoạt động.')
-        self.kind.setMinimumWidth(165)
+        self.kind.setMinimumWidth(160)
         primary.addWidget(self.kind)
         for key, text, callback in [('import', 'Nhập tệp', self.choose_import),
                                     ('add', '+ Thêm', lambda: accounts.add_account(self))]:
             self.actions[key] = button(text, callback)
             primary.addWidget(self.actions[key])
         primary.addStretch()
-        self.search = field(placeholder='Tìm email, nhãn, ghi chú…')
-        self.search.setMinimumWidth(160)
-        self.search.setMaximumWidth(280)
-        primary.addWidget(self.search, 1)
-        self.filter = choices([('', 'Tất cả'), ('unchecked', 'Chưa kiểm tra'), ('offer', 'Có ưu đãi'),
-                               ('pro', 'Đã lên Pro'), ('unpaid', 'Chưa thanh toán'), ('attention', 'Cần xử lý'),
-                               ('renewal_review', 'Cần xác minh hủy'), ('expiry', 'Sắp hết hạn'),
-                               ('completed', 'Hoàn tất'), ('failed', 'Có lỗi'), ('archived', 'Đã lưu trữ')], '')
-        primary.addWidget(self.filter)
-        self.renewal_filter = choices([('', 'Gia hạn'), ('ON', 'Đang bật'), ('UNVERIFIED', 'Chưa xác minh'),
-                                       ('OFF', 'Đã tắt'), ('due', 'Sắp gia hạn'), ('UNKNOWN', 'Chưa rõ')], '')
-        self.renewal_filter.setToolTip('Lọc theo tình trạng tự gia hạn.')
-        primary.addWidget(self.renewal_filter)
         self.actions['export'] = button('Xuất', self.export_menu, ghost=True, tip='Xuất CSV / Excel / TXT')
         primary.addWidget(self.actions['export'])
         primary.addWidget(button('Cột', self.columns, ghost=True, tip='Ẩn hoặc hiện thêm cột kỹ thuật'))
         layout.addLayout(primary)
+
+        # Row 2: Search & filters (clean and spacious in 2-column mode)
+        filters = row(8)
+        self.search = field(placeholder='Tìm email, nhãn, ghi chú…')
+        self.search.setMinimumWidth(160)
+        filters.addWidget(self.search, 1)
+        self.filter = choices([('', 'Tất cả trạng thái'), ('unchecked', 'Chưa kiểm tra'), ('offer', 'Có ưu đãi'),
+                               ('pro', 'Đã lên Pro'), ('unpaid', 'Chưa thanh toán'), ('attention', 'Cần xử lý'),
+                               ('renewal_review', 'Cần xác minh hủy'), ('expiry', 'Sắp hết hạn'),
+                               ('completed', 'Hoàn tất'), ('failed', 'Có lỗi'), ('archived', 'Đã lưu trữ')], '')
+        filters.addWidget(self.filter)
+        self.renewal_filter = choices([('', 'Gia hạn'), ('ON', 'Đang bật'), ('UNVERIFIED', 'Chưa xác minh'),
+                                       ('OFF', 'Đã tắt'), ('due', 'Sắp gia hạn'), ('UNKNOWN', 'Chưa rõ')], '')
+        self.renewal_filter.setToolTip('Lọc theo tình trạng tự gia hạn.')
+        filters.addWidget(self.renewal_filter)
+        layout.addLayout(filters)
 
         # Contextual selection bar (shown only when 1+ rows are selected)
         self.selection_bar = QFrame()
@@ -314,22 +331,24 @@ class MainWindow(QMainWindow):
 
     def restore_layout(self):
         header = self.table.horizontalHeader()
-        for key, method in [('geometry', self.restoreGeometry), ('columns_v6', header.restoreState),
-                            ('splitter', self.splitter.restoreState)]:
+        for key, method in [('geometry', self.restoreGeometry), ('columns_v7', header.restoreState),
+                            ('splitter_v7', self.splitter.restoreState)]:
             value = self.preferences.value(key, QByteArray(), QByteArray)
             if value:
                 method(value)
 
     def persist_layout(self):
         self.preferences.setValue('geometry', self.saveGeometry())
-        self.preferences.setValue('columns_v6', self.table.horizontalHeader().saveState())
-        self.preferences.setValue('splitter', self.splitter.saveState())
+        self.preferences.setValue('columns_v7', self.table.horizontalHeader().saveState())
+        self.preferences.setValue('splitter_v7', self.splitter.saveState())
         self.preferences.setValue('simulation_v3', self.demo)
         self.preferences.sync()
 
     def apply_scope_theme(self):
-        self.table.account_model.colors = apply_theme(self.workspace.settings().theme)
+        colors = apply_theme(self.workspace.settings().theme)
+        self.table.account_model.colors = colors
         self.table.viewport().update()
+        self.logs.set_colors(colors)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -732,6 +751,56 @@ class MainWindow(QMainWindow):
             self.browser.focus(account.id)
         elif state not in {'OPENING', 'CLOSING'}:
             return self.navigate_browser(account, ACCOUNT_URL, interactive=True)
+
+    def auth_summary_text(self, account):
+        method_labels = {
+            'AUTO': 'Tự động (dùng phiên hoặc mật khẩu lưu trên Windows)',
+            'EMAIL_PASSWORD': 'Email + Mật khẩu (Windows Credential Manager)',
+            'OWNER_INTERACTIVE': 'Đăng nhập trực tiếp qua trình duyệt',
+        }
+        method = getattr(account, 'auth_method', 'AUTO') or 'AUTO'
+        vault = getattr(self.tasks.inspector, 'vault', None)
+        has_pwd = bool(vault and vault.has_credential(account.profile_key, expected_email=account.email))
+        vault_text = 'Đã lưu mật khẩu (Credential Manager)' if has_pwd else 'Chưa lưu mật khẩu'
+        return f'Xác thực: {method_labels.get(method, method)} · {vault_text}'
+
+    def configure_auth(self, account):
+        vault = getattr(self.tasks.inspector, 'vault', None)
+        has_pwd = bool(vault and vault.has_credential(account.profile_key, expected_email=account.email))
+        form = Form(
+            self,
+            'Thiết lập xác thực',
+            f'{account.email}\nMật khẩu (nếu nhập) chỉ lưu trong Windows Credential Manager — không lưu vào SQLite, CSV hay nhật ký.',
+        )
+        method_box = choices([
+            ('AUTO', 'Tự động (dùng phiên sẵn có hoặc mật khẩu đã lưu)'),
+            ('EMAIL_PASSWORD', 'Email + Mật khẩu (tự đăng nhập nền qua Credential Manager)'),
+            ('OWNER_INTERACTIVE', 'Đăng nhập trực tiếp (mở trình duyệt khi thiếu phiên)'),
+        ], getattr(account, 'auth_method', 'AUTO') or 'AUTO')
+        pwd_input = field(placeholder='Để trống nếu giữ nguyên hoặc không dùng mật khẩu')
+        pwd_input.setEchoMode(QLineEdit.EchoMode.Password)
+        clear_pwd = QCheckBox('Xóa mật khẩu đã lưu trong Windows Credential Manager')
+        clear_pwd.setEnabled(has_pwd)
+        form.fields.addRow('Phương thức', method_box)
+        form.fields.addRow('Mật khẩu CapCut', pwd_input)
+        if has_pwd:
+            form.fields.addRow('', clear_pwd)
+
+        def save():
+            chosen = method_box.currentData()
+            secret = pwd_input.text()
+            if clear_pwd.isChecked() and vault is not None:
+                vault.delete_credential(account.profile_key)
+            elif secret:
+                if vault is None or not vault.available():
+                    raise WorkflowError('Windows Credential Manager không khả dụng.')
+                vault.store_password(account.profile_key, account.email, secret)
+            elif chosen == 'EMAIL_PASSWORD' and not has_pwd:
+                raise WorkflowError('Nhập mật khẩu để lưu vào Windows Credential Manager cho chế độ Email + Mật khẩu.')
+            self.workspace.set_auth_method(account.id, chosen)
+
+        if form.show_for(save, 'Lưu xác thực'):
+            self.saved('Đã lưu cấu hình xác thực an toàn.')
 
     def setup_account_session(self, account):
         def start():

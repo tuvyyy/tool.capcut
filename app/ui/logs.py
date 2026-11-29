@@ -2,7 +2,10 @@ import csv
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFrame, QTableView, QVBoxLayout
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QStyle, QStyledItemDelegate,
+                               QTableView, QVBoxLayout)
 
 from app.core.offer_check import OfferCheckStatus
 from app.core.security import redact
@@ -50,6 +53,62 @@ def write_log(path, rows):
         temporary.unlink(missing_ok=True)
 
 
+class LogDelegate(QStyledItemDelegate):
+    """Render colored severity pills and clean muted timestamps in the log table."""
+
+    def __init__(self, panel, parent=None):
+        super().__init__(parent)
+        self.panel = panel
+
+    def paint(self, painter, option, index):
+        colors = self.panel.colors
+        column = index.column()
+        if not colors or column not in (0, 4):
+            super().paint(painter, option, index)
+            return
+
+        painter.save()
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor(colors['selected']))
+        elif option.features & option.ViewItemFeature.Alternate:
+            painter.fillRect(option.rect, QColor(colors['alt']))
+        else:
+            painter.fillRect(option.rect, QColor(colors['surface']))
+
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or '')
+        if column == 0:
+            # Show concise HH:MM:SS in compact side mode, full timestamp in wide bottom mode
+            shown = text.split()[-1] if self.panel.compact_mode and ' ' in text else text
+            font = QFont(option.font)
+            font.setPixelSize(11)
+            painter.setFont(font)
+            painter.setPen(QColor(colors['muted']))
+            painter.drawText(option.rect.adjusted(6, 4, -4, -4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, shown)
+            painter.restore()
+            return
+
+        tone_map = {
+            'Thông tin': (colors.get('badge_bg', '#eff6ff'), colors.get('badge_fg', '#1d4ed8')),
+            'Cảnh báo': (colors.get('mark', '#fffbeb'), colors.get('warn', '#b45309')),
+            'Lỗi': (colors.get('danger_bg', '#fef2f2'), colors.get('danger', '#dc2626')),
+        }
+        bg_hex, fg_hex = tone_map.get(text, (colors.get('neutral_bg', '#f1f5f9'), colors.get('muted', '#64748b')))
+        font = QFont(option.font)
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        pill_h = 20
+        pill_w = min(option.rect.width() - 8, painter.fontMetrics().horizontalAdvance(text) + 14)
+        pill_rect = QRectF(option.rect.x() + 4, option.rect.y() + 5, pill_w, pill_h)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg_hex))
+        painter.drawRoundedRect(pill_rect, 10, 10)
+        painter.setPen(QColor(fg_hex))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
 class LogPanel(QFrame):
     def __init__(self, window):
         super().__init__()
@@ -57,39 +116,72 @@ class LogPanel(QFrame):
         self.window = window
         self.events = []
         self.clear_to = 0
+        self.colors = {}
+        self.compact_mode = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
-        toolbar = row(8)
-        toolbar.addWidget(label('Nhật ký hoạt động', 'sectionTitle'))
+
+        header = row(4)
+        header.addWidget(label('Nhật ký', 'sectionTitle'))
+        self.count_label = label('0', 'pill')
+        header.addWidget(self.count_label)
+        header.addStretch()
+        self.layout_button = button('Đặt dưới', self.window.toggle_log_layout, ghost=True,
+                                    tip='Chuyển nhật ký sang ngang phía dưới hoặc tách 2 cột cạnh bảng')
+        header.addWidget(self.layout_button)
+        header.addWidget(button('Sao chép', self.copy, ghost=True, tip='Sao chép các dòng đã chọn hoặc đang hiển thị'))
+        header.addWidget(button('CSV', self.export, ghost=True, tip='Xuất nhật ký ra tệp CSV'))
+        header.addWidget(button('Xóa', self.clear, ghost=True, tip='Xóa hiển thị (giữ lịch sử trong SQLite)'))
+        layout.addLayout(header)
+
+        filters = row(6)
         self.search = field(placeholder='Tìm trong nhật ký…')
         self.search.textChanged.connect(self.render)
-        toolbar.addWidget(self.search, 1)
+        filters.addWidget(self.search, 1)
         self.severity = choices([('', 'Tất cả mức'), ('INFO', 'Thông tin'), ('WARNING', 'Cảnh báo'), ('ERROR', 'Lỗi')])
         self.severity.currentIndexChanged.connect(self.render)
-        toolbar.addWidget(self.severity)
+        filters.addWidget(self.severity)
         self.follow = QCheckBox('Tự cuộn')
         self.follow.setChecked(True)
         self.follow.toggled.connect(lambda enabled: self.table.scrollToBottom() if enabled else None)
-        toolbar.addWidget(self.follow)
-        toolbar.addWidget(button('Sao chép', self.copy, ghost=True, tip='Sao chép các dòng đã chọn hoặc đang hiển thị'))
-        toolbar.addWidget(button('Xuất CSV', self.export, ghost=True))
-        toolbar.addWidget(button('Xóa hiển thị', self.clear, ghost=True, tip='Giữ lại lịch sử trong SQLite'))
-        layout.addLayout(toolbar)
+        filters.addWidget(self.follow)
+        layout.addLayout(filters)
+
         self.table = QTableView()
         self.model = RowsModel(HEADERS, self)
         self.table.setModel(self.model)
+        self.table.setItemDelegate(LogDelegate(self, self.table))
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
+        self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(32)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate((150, 96, 61, 165, 90)):
-            self.table.setColumnWidth(column, width)
+        self.set_compact_mode(True)
         layout.addWidget(self.table, 1)
-        self.setMinimumHeight(110)
+        self.setMinimumWidth(300)
+        self.setMinimumHeight(170)
+
+    def set_colors(self, colors):
+        self.colors = colors
+        self.table.viewport().update()
+
+    def set_compact_mode(self, compact):
+        self.compact_mode = compact
+        self.layout_button.setText('Đặt dưới' if compact else 'Tách 2 cột')
+        for col in (1, 2, 3):
+            self.table.setColumnHidden(col, compact)
+        if compact:
+            self.table.setColumnWidth(0, 68)
+            self.table.setColumnWidth(4, 78)
+        else:
+            for column, width in enumerate((145, 76, 56, 150, 86)):
+                self.table.setColumnWidth(column, width)
+        self.table.resizeRowsToContents()
 
     def update_events(self, force=False):
         events = self.window.workspace.activities(350)
@@ -116,6 +208,8 @@ class LogPanel(QFrame):
         scroll = self.table.verticalScrollBar()
         previous = scroll.value()
         self.model.replace(rows)
+        self.count_label.setText(str(len(rows)))
+        self.table.resizeRowsToContents()
         if self.follow.isChecked():
             self.table.scrollToBottom()
         else:

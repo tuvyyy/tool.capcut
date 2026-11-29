@@ -149,8 +149,10 @@ class TaskStore:
             if account and not account.demo and status != 'SUCCESS':
                 reason = detail.split(' · ', 1)[0]
                 states = {'PROFILE_NOT_CREATED': 'PROFILE_NOT_CREATED', 'NEEDS_LOGIN': 'NOT_AUTHENTICATED',
+                          'NO_AUTH_SOURCE': 'NOT_AUTHENTICATED', 'INVALID_CREDENTIALS': 'NOT_AUTHENTICATED',
                           'PROFILE_BUSY': 'PROFILE_BUSY', 'SECURITY': 'IDENTITY_MISMATCH',
                           'CAPTCHA': 'VERIFICATION_REQUIRED', 'MFA': 'VERIFICATION_REQUIRED',
+                          'OTP_REQUIRED': 'VERIFICATION_REQUIRED',
                           'HTTP_403': 'ACCESS_RESTRICTED', 'HTTP_429': 'ACCESS_RESTRICTED',
                           'ACCESS_DENIED': 'ACCESS_RESTRICTED', 'EXPIRED': 'SESSION_EXPIRED'}
                 if reason != 'CHECKOUT_RESTRICTED':

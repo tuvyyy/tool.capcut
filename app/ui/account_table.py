@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 
-from PySide6.QtCore import QModelIndex, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
+from PySide6.QtCore import QModelIndex, QRectF, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
 from app.core.budget_manager import local_day
 from app.core.quote import PERIODS
@@ -14,9 +14,10 @@ from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state
 HEADERS = ('✓', 'STT', 'Email', 'Tài khoản', 'Ưu đãi', 'Giá mua', 'Gia hạn', 'Gói',
            'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live',
            'Tên gói', 'Tiền tệ', 'Chu kỳ', 'Nguồn dữ liệu', 'Xác minh danh tính')
-WIDTHS = (40, 46, 290, 100, 150, 118, 118, 114, 116, 104, 102, 145, 108, 92, 155, 104, 72, 98, 134, 144)
+WIDTHS = (36, 44, 174, 96, 114, 84, 84, 88, 110, 102, 98, 118, 104, 74, 134, 100, 70, 96, 130, 138)
 DEFAULT_HIDDEN_COLUMNS = frozenset({1, 3, 8, 9, 10, 12, 15, 16, 17, 18, 19})
 SESSION_COLUMN = 14
+PILL_COLUMNS = frozenset({4, 7, 11, SESSION_COLUMN, 19})
 SESSION_LABELS = {'UNCHECKED': 'Chưa đối chiếu', 'MATCHED': 'Đã đối chiếu', 'SIGNED_OUT': 'Chưa đăng nhập',
                   'WRONG_ACCOUNT': 'Sai tài khoản', 'EXPIRED': 'Phiên hết hiệu lực'}
 FAILURES = {State.PAYMENT_FAILED, State.PRO_NOT_VERIFIED, State.CANCEL_FAILED,
@@ -95,8 +96,15 @@ def build_rows(accounts, payments, tasks, inspections=None):
                     source_display = f'Cũ · {source_display}'
         expires_text = date_text(expires) if expires else ('UNKNOWN' if not account.demo and result else '—')
         acct_status = 'Lưu trữ' if account.archived else status(account.status)
-        values = ('', num, account.email, acct_status, check, quote_money(price, currency),
-                  quote_money(renewal, currency), subscription, status(pay_status), cancellation,
+        price_text = quote_money(price, currency)
+        renewal_text = quote_money(renewal, currency)
+        if not account.demo and stale:
+            if price is not None:
+                price_text = f'Cũ · {price_text}'
+            if renewal is not None:
+                renewal_text = f'Cũ · {renewal_text}'
+        values = ('', num, account.email, acct_status, check, price_text,
+                  renewal_text, subscription, status(pay_status), cancellation,
                   expires_text, task_text, time_text(checked), 'Chi tiết ›', '',
                   plan_name, currency_display, period_display, source_display, identity_display)
         sort_values = ('', num, account.email, acct_status, str(check),
@@ -194,12 +202,29 @@ class AccountModel(RowsModel):
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if column == 13:
                 return QColor(self.colors['accent'])
+            if column == 2:
+                return QColor(self.colors['ink'])
             found = (item.offer == OfferState.OFFER_AVAILABLE if item.account.demo else
                      item.inspection is not None and item.inspection.promotion == 'FOUND')
+            if column == 5:
+                if item.text[column] == '—':
+                    return QColor(self.colors['muted'])
+                if item.is_stale:
+                    return QColor(self.colors['warn'])
+                return QColor(self.colors['teal'] if found else self.colors['ink'])
+            if column == 6:
+                return QColor(self.colors['muted'])
             if (column == 4 and found and not item.is_stale) or (column == 9 and item.text[column] == 'Đã tắt'):
                 return QColor(self.colors['teal'])
             if (column == 9 and item.account.renewal_status == 'ON') or (column == 8 and item.account.state in FAILURES):
                 return QColor(self.colors['danger'])
+        if role == Qt.ItemDataRole.FontRole and column in (2, 5):
+            font = QFont()
+            if column == 5 and item.text[column] != '—':
+                font.setWeight(QFont.Weight.DemiBold)
+            elif column == 2:
+                font.setWeight(QFont.Weight.Medium)
+            return font
         if role == Qt.ItemDataRole.ToolTipRole:
             if column == 2:
                 tag = f'\nNhãn · {item.account.tags}' if item.account.tags else ''
@@ -211,7 +236,15 @@ class AccountModel(RowsModel):
                         f'{getattr(item.inspection, "latest_attempt_detail", "")}' if item.inspection else
                         'Chưa có kết quả tự động cho tài khoản.')
             if column == 5 and not item.account.demo and item.inspection:
-                scope = status(item.inspection.price_scope)
+                read = item.inspection
+                scope = status(read.price_scope)
+                if item.is_stale:
+                    return f'{item.text[column]} · Dữ liệu cũ ({time_text(read.checked_at, True)})\nLượt kiểm tra gần nhất chưa xác minh lại giá.'
+                last_priced = getattr(read, 'last_priced', None)
+                if last_priced is not None and item.text[column] == '—':
+                    prev = quote_money(last_priced.purchase_price if last_priced.purchase_price is not None else last_priced.offer_price,
+                                       last_priced.currency)
+                    return f'Lượt mới nhất chưa đọc được giá ({scope}).\nLịch sử cũ ({time_text(last_priced.checked_at, True)}): {prev}'
                 return f'{item.text[column]} · {scope}'
             if column == 18 and not item.account.demo and item.inspection:
                 return f'{item.inspection.source}\nPhạm vi giá: {status(item.inspection.price_scope)}'
@@ -304,6 +337,155 @@ class AccountFilter(QSortFilterProxyModel):
     expiry_days = 7
 
 
+def _pill_tone(column, text):
+    """Map column + Vietnamese/enum text to semantic pill tone."""
+    t = str(text or '').strip()
+    if not t or t == '—':
+        return None
+    if column == SESSION_COLUMN:
+        if any(k in t for k in ('hợp lệ', 'Đã đối chiếu')):
+            return 'success'
+        if any(k in t for k in ('Sai tài khoản', 'hết hiệu lực', 'từ chối')):
+            return 'danger'
+        if any(k in t for k in ('Cần ', 'Chưa ', 'cũ')):
+            return 'warn'
+        return 'neutral'
+    if column == 4:  # Ưu đãi
+        if t == 'Có ưu đãi':
+            return 'success'
+        if t.startswith('Dữ liệu cũ') or t == 'Hết hạn':
+            return 'warn'
+        if t == 'Kiểm tra lỗi':
+            return 'danger'
+        return 'neutral'
+    if column == 7:  # Gói
+        if t in {'Pro', 'Ultra', 'Teams', 'Standard'}:
+            return 'pro'
+        if t == 'Miễn phí':
+            return 'free'
+        if 'Hết hạn' in t:
+            return 'danger'
+        return 'neutral'
+    if column == 11:  # Tác vụ
+        if any(k in t for k in ('Đã đọc', 'Đã kiểm tra', 'Thành công')):
+            return 'success'
+        if any(k in t for k in ('Đang ', 'hàng đợi', 'chuẩn bị')):
+            return 'info'
+        if any(k in t for k in ('Lỗi', 'Thất bại', 'Thiếu')):
+            return 'danger'
+        if any(k in t for k in ('Chưa đăng nhập', 'xác minh', 'Tạm dừng', 'Chưa rõ')):
+            return 'warn'
+        return 'neutral'
+    if column == 19:  # Xác minh danh tính
+        if t == 'EXACT':
+            return 'success'
+        if t == 'MASKED_EMAIL':
+            return 'warn'
+        if t == 'MISMATCH':
+            return 'danger'
+        return 'neutral'
+    return None
+
+
+def _tone_palette(colors, tone):
+    mapping = {
+        'success': (colors.get('success_bg', '#ecfdf5'), colors.get('teal', '#059669')),
+        'warn': (colors.get('mark', '#fffbeb'), colors.get('warn', '#b45309')),
+        'danger': (colors.get('danger_bg', '#fef2f2'), colors.get('danger', '#dc2626')),
+        'info': (colors.get('badge_bg', '#eff6ff'), colors.get('badge_fg', '#1d4ed8')),
+        'pro': (colors.get('pro_bg', '#f3e8ff'), colors.get('pro_fg', '#7e22ce')),
+        'free': (colors.get('free_bg', '#f1f5f9'), colors.get('free_fg', '#334155')),
+        'neutral': (colors.get('neutral_bg', '#f1f5f9'), colors.get('neutral_fg', '#64748b')),
+    }
+    return mapping.get(tone, (colors.get('neutral_bg', '#f1f5f9'), colors.get('ink', '#0f172a')))
+
+
+class AccountDelegate(QStyledItemDelegate):
+    """Draw crisp rounded checkboxes with white checkmark and color-coded status pills."""
+
+    def __init__(self, model, parent=None):
+        super().__init__(parent)
+        self.account_model = model
+
+    def paint(self, painter, option, index):
+        colors = self.account_model.colors
+        column = index.column()
+        if column == 0 and colors:
+            self._paint_checkbox(painter, option, index, colors)
+            return
+        if column in PILL_COLUMNS and colors:
+            text = str(index.data(Qt.ItemDataRole.DisplayRole) or '')
+            tone = _pill_tone(column, text)
+            if tone:
+                self._paint_pill(painter, option, text, tone, colors)
+                return
+        super().paint(painter, option, index)
+
+    def _paint_checkbox(self, painter, option, index, colors):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor(colors['selected']))
+        elif option.features & option.ViewItemFeature.Alternate:
+            painter.fillRect(option.rect, QColor(colors['alt']))
+        else:
+            painter.fillRect(option.rect, QColor(colors['surface']))
+        checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked
+        size = 17
+        rect = QRectF(
+            option.rect.x() + (option.rect.width() - size) / 2,
+            option.rect.y() + (option.rect.height() - size) / 2,
+            size,
+            size,
+        )
+        if checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors['accent']))
+            painter.drawRoundedRect(rect, 4.5, 4.5)
+            pen = QPen(QColor(colors['onaccent']), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            x, y = rect.x(), rect.y()
+            painter.drawLine(int(x + 4), int(y + 9), int(x + 7.2), int(y + 12.2))
+            painter.drawLine(int(x + 7.2), int(y + 12.2), int(x + 13), int(y + 5.2))
+        else:
+            painter.setPen(QPen(QColor(colors['line_strong']), 1.5))
+            painter.setBrush(QColor(colors['surface']))
+            painter.drawRoundedRect(rect, 4.5, 4.5)
+        painter.restore()
+
+    def _paint_pill(self, painter, option, text, tone, colors):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor(colors['selected']))
+        elif option.features & option.ViewItemFeature.Alternate:
+            painter.fillRect(option.rect, QColor(colors['alt']))
+        else:
+            painter.fillRect(option.rect, QColor(colors['surface']))
+        bg_hex, fg_hex = _tone_palette(colors, tone)
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        max_w = max(24, option.rect.width() - 14)
+        elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max_w - 18)
+        pill_w = min(max_w, metrics.horizontalAdvance(elided) + 18)
+        pill_h = 24
+        pill_rect = QRectF(
+            option.rect.x() + 6,
+            option.rect.y() + (option.rect.height() - pill_h) / 2,
+            pill_w,
+            pill_h,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg_hex))
+        painter.drawRoundedRect(pill_rect, 12, 12)
+        painter.setPen(QColor(fg_hex))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, elided)
+        painter.restore()
+
+
 class AccountTable(QTableView):
     selection_changed = Signal()
     detail = Signal(int)
@@ -314,6 +496,7 @@ class AccountTable(QTableView):
         self.proxy = AccountFilter()
         self.proxy.setSourceModel(self.account_model)
         self.setModel(self.proxy)
+        self.setItemDelegate(AccountDelegate(self.account_model, self))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

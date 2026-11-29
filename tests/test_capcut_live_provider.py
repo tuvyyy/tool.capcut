@@ -9,7 +9,7 @@ from openpyxl import load_workbook
 
 from app.core.state_machine import Platform, WorkflowError
 from app.core.task_manager import CancellationToken, TaskCancelled, TaskManager
-from app.database.storage import connection, open_scopes
+from app.database.storage import SCHEMA_VERSION, connection, open_scopes
 from app.providers.capcut_live_provider import (
     CapCutLiveProvider,
     map_checker_output,
@@ -267,8 +267,9 @@ class CapCutLiveProviderTests(unittest.TestCase):
             version = db.execute('PRAGMA user_version').fetchone()[0]
             acct_cols = {row[1] for row in db.execute('PRAGMA table_info(accounts)')}
             insp_cols = {row[1] for row in db.execute('PRAGMA table_info(account_inspections)')}
-        self.assertEqual(version, 11)
+        self.assertEqual(version, SCHEMA_VERSION)
         self.assertIn('capcut_uid', acct_cols)
+        self.assertIn('auth_method', acct_cols)
         for col in ('session_status', 'identity_level', 'observed_identity', 'observed_name',
                     'account_uid', 'price_scope', 'expires_on', 'terms'):
             self.assertIn(col, insp_cols)

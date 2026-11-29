@@ -11,7 +11,9 @@ from app.core.quote import currency_code, parse_quote_price
 from app.core.state_machine import Platform, WorkflowError
 from app.providers.subscription_provider import parse_subscription_fields
 from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
+from app.services.auth_engine import AuthenticationEngine
 from app.services.browser import ACTIVE as BROWSER_ACTIVE, Browser
+from app.services.credential_vault import CredentialVault
 from app.services.profile_lease import ProfileLease
 from app.services.inspection_progress import InspectionProgress
 from tools.background_account_checker import (
@@ -175,13 +177,22 @@ def map_checker_output(account, raw):
 class CapCutLiveProvider:
     """Background read-only CapCut account inspector reusing tools.background_account_checker."""
 
-    def __init__(self, profile_root, browser=None, *, url=DEFAULT_CAPCUT_URL, executable=None, read_uid=True):
+    def __init__(self, profile_root, browser=None, *, url=DEFAULT_CAPCUT_URL, executable=None, read_uid=True, vault=None):
         validate_account_url(url)
         self.profile_root = Path(profile_root)
         self.browser = browser
         self.url = url
         self.executable = Path(executable) if executable else None
         self.read_uid = read_uid
+        self.vault = vault if vault is not None else CredentialVault()
+        self.auth_engine = AuthenticationEngine(
+            self.profile_root,
+            self._resolve_executable,
+            vault=self.vault,
+            url=self.url,
+            playwright_factory=lambda: sync_playwright(),
+            ui_reader=lambda *args, **kwargs: read_capcut_account_ui(*args, **kwargs),
+        )
 
     def _resolve_profile(self, account, create=False):
         key = getattr(account, 'profile_key', '') or ''
@@ -202,11 +213,36 @@ class CapCutLiveProvider:
     def _timeout_ms(self, token):
         return max(1_000, int(token.remaining() * 1000))
 
+    def _can_authenticate(self, account):
+        method = getattr(account, 'auth_method', 'AUTO') or 'AUTO'
+        if method == 'OWNER_INTERACTIVE':
+            return True
+        if method in {'AUTO', 'EMAIL_PASSWORD'}:
+            return self.vault.has_credential(account.profile_key, expected_email=account.email)
+        return False
+
     def inspect(self, account, token) -> AccountInspection:
-        return self._inspect(account, token, checkout=False)
+        token.checkpoint()
+        token.report('PROFILE_RESOLVED')
+        can_auth = self._can_authenticate(account)
+        profile_dir = self._resolve_profile(account, create=can_auth)
+        executable = self._resolve_executable(account)
+        has_profile = (profile_dir / 'Local State').is_file()
+        token.report('PROFILE_RESOLVED', outcome='OK',
+                     session_state='PROFILE_CREATED' if has_profile else 'PROFILE_NOT_CREATED',
+                     browser=executable.stem.lower())
+        with ProfileLease(profile_dir):
+            return self.auth_engine.authenticate_and_inspect(
+                account,
+                token,
+                profile_dir=profile_dir,
+                inspect_locked=self._inspect_locked,
+                interactive_allowed=False,
+                validator=map_checker_output,
+            )
 
     def setup_session(self, account, token) -> AccountInspection:
-        """Owner signs in once, then the closed profile is verified headlessly."""
+        """Authenticate owner via AuthenticationEngine, persist session, then verify headlessly."""
         token.report('PROFILE_RESOLVED')
         profile = self._resolve_profile(account, create=True)
         executable = self._resolve_executable(account)
@@ -214,60 +250,14 @@ class CapCutLiveProvider:
             token.report('PROFILE_RESOLVED', outcome='OK', browser=executable.stem.lower(),
                          session_state='PROFILE_CREATED' if (profile / 'Local State').exists()
                          else 'PROFILE_NOT_CREATED')
-            with sync_playwright() as playwright:
-                token.report('BROWSER_STARTED', outcome='OWNER_SIGN_IN')
-                context = playwright.chromium.launch_persistent_context(
-                    str(profile), executable_path=str(executable), headless=False, chromium_sandbox=True,
-                    timeout=min(15_000, self._timeout_ms(token)), viewport={'width': 1440, 'height': 900})
-                token.report('BROWSER_STARTED', outcome='OK', session_state='PROFILE_CREATED')
-                try:
-                    page = context.pages[0] if context.pages else context.new_page()
-                    token.report('PAGE_LOADED')
-                    started = monotonic()
-                    page.goto(self.url, wait_until='domcontentloaded', timeout=min(15_000, self._timeout_ms(token)))
-                    token.report('PAGE_LOADED', outcome='OK', elapsed_ms=int((monotonic() - started) * 1000))
-                    token.report('SESSION_CHECKED', outcome='WAITING_FOR_OWNER')
-                    authenticated_page = None
-                    while token.remaining() > 45:
-                        try:
-                            pages = [p for p in context.pages if not p.is_closed() and p.url.startswith('https://www.capcut.com/')]
-                        except PlaywrightError:
-                            break
-                        if not pages and not context.pages:
-                            break
-                        for candidate in pages:
-                            try:
-                                if candidate.evaluate(CAPCUT_STATE_PROBE).get('has_avatar'):
-                                    authenticated_page = candidate
-                                    break
-                            except PlaywrightError:
-                                continue
-                        if authenticated_page:
-                            break
-                        token.stopped.wait(.25)
-                        token.checkpoint()
-                    if authenticated_page is None:
-                        raise VerificationRequired('NEEDS_LOGIN')
-                    raw = read_capcut_account_ui(
-                        authenticated_page, self.url, account.email, min(20_000, self._timeout_ms(token)),
-                        InspectionProgress(empty_steps(), token), read_uid=True,
-                        expected_uid=getattr(account, 'capcut_uid', '') or '', checkpoint=token.checkpoint,
-                        remaining_ms=lambda: int(token.remaining() * 1000))
-                    map_checker_output(account, raw)
-                finally:
-                    token.failure_stage = token.stage
-                    close_started = monotonic()
-                    token.report('BROWSER_CLOSED')
-                    try:
-                        context.close()
-                    except PlaywrightError as error:
-                        token.failure_stage = 'BROWSER_CLOSED'
-                        raise WorkflowError('BROWSER_CLOSE_FAILED') from error
-                    token.report('BROWSER_CLOSED', outcome='SETUP_PROFILE_SAVED',
-                                 elapsed_ms=int((monotonic() - close_started) * 1000))
-            token.checkpoint()
-            token.failure_stage = ''
-            return self._inspect_locked(account, token, profile, checkout=False)
+            return self.auth_engine.authenticate_and_inspect(
+                account,
+                token,
+                profile_dir=profile,
+                inspect_locked=self._inspect_locked,
+                interactive_allowed=True,
+                validator=map_checker_output,
+            )
 
     def inspect_checkout(self, account, token) -> AccountInspection:
         if getattr(account, 'checkout_access_status', '') == 'RESTRICTED':

@@ -31,6 +31,12 @@ THEMES = {
         badge_bg='#eff6ff',
         badge_fg='#1d4ed8',
         selection_bar='#eff6ff',
+        pro_bg='#f3e8ff',
+        pro_fg='#7e22ce',
+        free_bg='#f1f5f9',
+        free_fg='#334155',
+        neutral_bg='#f1f5f9',
+        neutral_fg='#64748b',
     ),
     'Dark': dict(
         stage='#0b1120',
@@ -60,6 +66,12 @@ THEMES = {
         badge_bg='#1e3a5f',
         badge_fg='#93c5fd',
         selection_bar='#162742',
+        pro_bg='#2e1a47',
+        pro_fg='#d8b4fe',
+        free_bg='#1e293b',
+        free_fg='#cbd5e1',
+        neutral_bg='#1e293b',
+        neutral_fg='#94a3b8',
     ),
 }
 
@@ -302,19 +314,9 @@ def apply_theme(name):
             border: none;
         }
         QCheckBox { spacing: 7px; color: $ink; }
-        QCheckBox::indicator, QTableView::indicator {
+        QCheckBox::indicator {
             width: 16px;
             height: 16px;
-            border: 1.5px solid $line_strong;
-            border-radius: 4px;
-            background: $surface;
-        }
-        QCheckBox::indicator:hover, QTableView::indicator:hover {
-            border-color: $accent;
-        }
-        QCheckBox::indicator:checked, QTableView::indicator:checked {
-            background: $accent;
-            border-color: $accent;
         }
 
         /* Table */

@@ -78,6 +78,14 @@ class Workspace:
         with self.db.read() as session:
             latest = select(func.max(InspectionRecord.id).label('id')).group_by(InspectionRecord.account_id).subquery()
             rows = list(session.scalars(select(InspectionRecord).join(latest, latest.c.id == InspectionRecord.id)))
+            priced_latest = select(func.max(InspectionRecord.id).label('id')).where(
+                InspectionRecord.price_scope != 'UNKNOWN',
+                or_(InspectionRecord.purchase_price.is_not(None), InspectionRecord.offer_price.is_not(None)),
+            ).group_by(InspectionRecord.account_id).subquery()
+            priced_map = {
+                rec.account_id: rec
+                for rec in session.scalars(select(InspectionRecord).join(priced_latest, priced_latest.c.id == InspectionRecord.id))
+            }
             ranked = select(TaskRecord.id, TaskRecord.account_id, TaskRecord.status, TaskRecord.detail,
                             func.row_number().over(partition_by=TaskRecord.account_id,
                                 order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())).label('rank')
@@ -87,7 +95,21 @@ class Workspace:
                 attempt = attempts.get(record.account_id)
                 record.is_stale = bool(attempt and (attempt.id != record.task_id or attempt.status != 'SUCCESS'))
                 record.latest_attempt_detail = attempt.detail if record.is_stale else ''
+                has_fresh_price = (record.price_scope != 'UNKNOWN' and
+                                   (record.purchase_price is not None or record.offer_price is not None))
+                previous = priced_map.get(record.account_id)
+                record.last_priced = previous if (not has_fresh_price and previous and previous.id != record.id) else None
             return {record.account_id: record for record in rows}
+
+    def set_auth_method(self, account_id, auth_method):
+        if auth_method not in {'AUTO', 'EMAIL_PASSWORD', 'OWNER_INTERACTIVE'}:
+            raise WorkflowError('Phương thức xác thực không hợp lệ.')
+        with self.db.write() as session:
+            account = get(session, Account, account_id)
+            if account.demo or account.archived:
+                raise WorkflowError('Chỉ thiết lập xác thực cho tài khoản Live đang hoạt động.')
+            account.auth_method = auth_method
+            log(session, 'Xác thực', f'Đã cập nhật phương thức xác thực: {auth_method}.', account_id=account.id)
 
     def record_checkout_restriction(self, account_id, observed_uid, evidence):
         """Record an identified account's restriction from an existing execution trace."""
