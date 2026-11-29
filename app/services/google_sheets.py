@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from app.core.security import normalize_email, safe_text
 from app.core.state_machine import WorkflowError
 from app.services.credential_vault import CredentialVault
-from app.ui.common import quote_money, status, task_status
+from app.ui.common import cancellation_label, date_text, quote_money, status, task_status
 
 
 ALLOWED_HOSTS = frozenset({'script.google.com', 'script.googleusercontent.com'})
@@ -30,13 +30,13 @@ LOCAL_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
 
 APPS_SCRIPT_TEMPLATE = r"""// Dán vào Google Sheet -> Tiện ích mở rộng -> Apps Script -> Triển khai (Ứng dụng web)
 // Quyền truy cập: "Bất kỳ ai" (khuyến nghị đặt SHARED_TOKEN bên dưới và nhập giống nhau trong AccRe)
-const SHARED_TOKEN = ""; // Tùy chọn: đặt chuỗi bí mật, ví dụ "my-secret-123"
-const SHEET_NAME = "";   // Để trống = dùng sheet đầu tiên đang mở
+const SHARED_TOKEN = "";      // Tùy chọn: đặt chuỗi bí mật, ví dụ "my-secret-123"
+const SHEET_NAME = "CAPCUT";  // Tên tab đồng bộ (để trống = tab đầu tiên)
 
 const HEADERS = [
   "Email", "Phiên Live", "Gói", "Ưu đãi", "Giá mua", "Gia hạn",
-  "Tiền tệ", "Nguồn giá", "Danh tính", "CapCut UID",
-  "Kiểm tra lúc", "Tác vụ", "Nhãn", "Ghi chú"
+  "Thanh toán", "Tự gia hạn", "Hết hạn", "CapCut UID",
+  "Kiểm tra lúc", "Ghi chú tự động", "Nhãn", "Ghi chú"
 ];
 
 function getSheet_() {
@@ -104,11 +104,12 @@ function doPost(e) {
         const r = incoming[i] || {};
         const key = String(r.email || "").trim().toLowerCase();
         if (!key) continue;
+        // Chỉ ghi vào cột A..N, giữ nguyên mọi cột bổ sung của bạn ở bên phải (O, P...)
         const values = [[
           r.email || "", r.session_state || "", r.membership || "", r.promotion || "",
-          r.purchase_price || "", r.renewal_price || "", r.currency || "",
-          r.price_scope || "", r.identity_level || "", r.capcut_uid || "",
-          r.checked_at || "", r.task_status || "", r.tags || "", r.notes || ""
+          r.purchase_price || "", r.renewal_price || "", r.payment_status || "",
+          r.renewal_status || "", r.expires_on || "", r.capcut_uid || "",
+          r.checked_at || "", r.auto_note || "", r.tags || "", r.notes || ""
         ]];
         if (indexByEmail[key]) {
           sheet.getRange(indexByEmail[key], 1, 1, HEADERS.length).setValues(values);
@@ -173,17 +174,45 @@ def _format_ts(value):
     return value.replace(tzinfo=timezone.utc).astimezone(LOCAL_TZ).strftime('%d/%m/%Y %H:%M:%S')
 
 
+def _auto_note(account, ins, fresh, payment, buy_text, checked):
+    notes = []
+    if payment is not None and payment.status == 'PAID':
+        paid_money = quote_money(payment.amount, getattr(payment, 'currency', 'VND') or 'VND')
+        notes.append(f'Đã thanh toán {paid_money}')
+        if account.cancel_verified_at and account.renewal_status == 'OFF':
+            notes.append('Đã tắt gia hạn')
+    elif payment is not None and payment.status in {'PROCESSING', 'UNKNOWN'}:
+        notes.append(f'Thanh toán: {status(payment.status)}')
+    if fresh:
+        if ins.membership in {'PRO', 'ULTRA', 'TEAMS'}:
+            notes.append(f'Đang có {ins.plan or ins.membership}')
+        elif ins.promotion == 'FOUND':
+            notes.append(f'Có ưu đãi {buy_text}')
+        elif buy_text != '—':
+            notes.append(f'Giá chuẩn {buy_text}')
+        if checked:
+            notes.append(f'Kiểm tra {checked}')
+    elif not notes:
+        notes.append(status(account.session_state))
+    return ' · '.join(notes)
+
+
 def build_sheet_rows(workspace):
     """Build strictly fresh, non-secret live account rows for Google Sheets export."""
     accounts = [a for a in workspace.accounts(False) if not a.archived]
     inspections = workspace.latest_inspections()
+    payments = workspace.latest_payments(False)
     tasks = workspace.latest_tasks()
     rows = []
     for account in accounts:
         ins = inspections.get(account.id)
         fresh = ins is not None and not getattr(ins, 'is_stale', False)
+        payment = payments.get(account.id)
         task = tasks.get(account.id)
         task_label = task_status(*task[:2]) if task else '—'
+        pay_label = status(payment.status) if payment is not None else '—'
+        renewal_label = cancellation_label(account)
+        expires = account.expires_on
         if fresh:
             membership = {'FREE': 'Miễn phí', 'PRO': 'Pro', 'STANDARD': 'Standard',
                           'TEAMS': 'Teams', 'ULTRA': 'Ultra'}.get(ins.membership, 'Chưa rõ')
@@ -198,6 +227,10 @@ def build_sheet_rows(workspace):
             identity = ins.identity_level or ''
             checked = _format_ts(ins.checked_at)
             uid = account.capcut_uid or ins.account_uid or ''
+            if ins.renewal_status in {'ON', 'OFF'}:
+                renewal_label = status(ins.renewal_status)
+            if ins.expires_on:
+                expires = ins.expires_on
         else:
             membership = 'Chưa xác minh'
             promo = 'Chưa đọc tự động'
@@ -215,12 +248,16 @@ def build_sheet_rows(workspace):
             'promotion': promo,
             'purchase_price': buy_text,
             'renewal_price': ren_text,
+            'payment_status': pay_label,
+            'renewal_status': renewal_label,
+            'expires_on': date_text(expires) if expires else '—',
             'currency': currency,
             'price_scope': scope,
             'identity_level': identity,
             'capcut_uid': uid,
             'checked_at': checked,
             'task_status': task_label,
+            'auto_note': _auto_note(account, ins, fresh, payment, buy_text, checked),
             'tags': account.tags or '',
             'notes': account.notes or '',
         })
