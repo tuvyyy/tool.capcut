@@ -18,6 +18,8 @@ from app.services.browser import ACCOUNT_URL, TERMINAL as BROWSER_TERMINAL, Brow
 from app.services.demo import seed_demo
 from app.services.tasks import TERMINAL, TaskStore
 from app.ui import accounts, payments, subscriptions
+from app.ui.sheets import open_google_sheets
+from app.services.google_sheets import load_sheet_token, push_to_sheet, validate_apps_script_url
 from app.ui.account_table import HEADERS, RECONCILE, SESSION_COLUMN, AccountTable, build_rows
 from app.ui.common import Form, button, choices, field, label, money, row, status
 from app.ui.logs import LogPanel
@@ -154,10 +156,14 @@ class MainWindow(QMainWindow):
         line.addWidget(self.health)
         line.addStretch()
         self.scope = choices([(False, 'Tài khoản thật'), (True, 'Mô phỏng')],
-                             self.preferences.value('simulation_v3', True, bool))
+                             self.preferences.value('simulation_v3', False, bool))
         self.scope.setAccessibleName('Chế độ dữ liệu')
         self.scope.setToolTip('Hai chế độ dùng cơ sở dữ liệu riêng.')
+        self.scope.hide()
         line.addWidget(self.scope)
+        self.sheets_button = button('Google Sheet', self.show_google_sheets, ghost=True,
+                                    tip='Đồng bộ 2 chiều email và kết quả kiểm tra với Google Sheets')
+        line.addWidget(self.sheets_button)
         self.sessions_button = button('Phiên', self.show_sessions, ghost=True, tip='Xem và đóng cửa sổ CapCut đang mở')
         line.addWidget(self.sessions_button)
         self.logs_button = button('Nhật ký', self.toggle_logs, ghost=True, tip='Ẩn hoặc hiện bảng nhật ký hoạt động')
@@ -329,6 +335,7 @@ class MainWindow(QMainWindow):
         self.empty_reset = button('Xóa bộ lọc', self.reset_filters, True)
         for control in (self.empty_import, self.empty_add, self.empty_demo, self.empty_help, self.empty_reset):
             actions.addWidget(control)
+        self.empty_demo.hide()
         actions.addStretch()
         self.empty_reset.hide()
         layout.addLayout(actions)
@@ -383,6 +390,29 @@ class MainWindow(QMainWindow):
     def show_sessions(self):
         self.drawer.browser_sessions()
         self.position_drawer()
+
+    def show_google_sheets(self):
+        open_google_sheets(self)
+
+    def auto_push_google_sheet(self):
+        if self.demo or self.closing or self.job_active:
+            return
+        if not self.preferences.value('google_sheet_auto_push', True, bool):
+            return
+        raw_url = str(self.preferences.value('google_sheet_url', '', str) or '').strip()
+        if not raw_url:
+            return
+        try:
+            url = validate_apps_script_url(raw_url)
+        except WorkflowError:
+            return
+        token = load_sheet_token()
+        workspace = self.workspaces[False]
+        self.background(
+            lambda: push_to_sheet(url, workspace, token=token),
+            lambda res: self.notice(f"Đã tự động đẩy {res['pushed']} tài khoản lên Google Sheet."),
+            lambda msg: self.notice(f'Tự động đồng bộ Google Sheet lỗi: {msg}', True),
+        )
 
     def show_detail(self, identifier):
         item = self.table.item(identifier)
@@ -573,10 +603,11 @@ class MainWindow(QMainWindow):
         filtered = bool(self.search.text() or self.filter.currentData() or self.renewal_filter.currentData())
         self.empty_heading.setText('Không có tài khoản phù hợp.' if filtered else 'Chưa có tài khoản nào.')
         self.empty_description.setText('Đổi điều kiện để hiển thị thêm tài khoản.' if filtered else
-                                       'Nhập danh sách hoặc thử quy trình với dữ liệu mẫu. Chọn Tài khoản thật để nhập email thật.')
-        for control in (self.empty_import, self.empty_add, self.empty_demo, self.empty_help):
+                                       'Bấm + Thêm hoặc đồng bộ từ Google Sheet để bắt đầu kiểm tra tài khoản thật.')
+        for control in (self.empty_import, self.empty_add, self.empty_help):
             control.setVisible(not filtered)
-            control.setEnabled(ready and (control is not self.empty_demo or not self.tasks.busy))
+            control.setEnabled(ready)
+        self.empty_demo.hide()
         self.empty_reset.setVisible(filtered)
         self.check_all.setEnabled(bool(count))
         self.check_all.setChecked(bool(count) and count == len(selected) and bool(self.table.account_model.checks))
@@ -1026,6 +1057,7 @@ class MainWindow(QMainWindow):
         else:
             self.refresh_data()
             self.update_controls()
+            self.auto_push_google_sheet()
 
     def load_demo(self):
         if self.tasks.busy or self.job_active:

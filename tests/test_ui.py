@@ -434,18 +434,17 @@ class DesktopTests(QtTestCase):
         fresh_window.show()
         try:
             self.assertTrue(until(lambda: fresh_window.read_job is None))
-            self.assertTrue(fresh_window.demo)
+            self.assertFalse(fresh_window.demo)
+            self.assertFalse(fresh_window.scope.isVisible())
+            self.assertFalse(fresh_window.empty_demo.isVisible())
             self.assertEqual(fresh_window.empty_heading.text(), 'Chưa có tài khoản nào.')
             self.assertTrue(all(w.isVisible() for w in (fresh_window.empty_import, fresh_window.empty_add,
-                                                       fresh_window.empty_demo, fresh_window.empty_help)))
+                                                       fresh_window.empty_help)))
             self.assertFalse(fresh_window.start.isEnabled())
-            self.assertIn('Chọn tác vụ', fresh_window.start.toolTip())
+            self.assertIn('chưa có tài khoản', fresh_window.start.toolTip())
             fresh_window.kind.setCurrentIndex(fresh_window.kind.findData('CHECK_ACCOUNT'))
             self.assertFalse(fresh_window.start.isEnabled())
             self.assertIn('chưa có tài khoản', fresh_window.start.toolTip())
-            fresh_window.scope.setCurrentIndex(fresh_window.scope.findData(False))
-            self.assertFalse(fresh_window.demo)
-            self.assertTrue(until(lambda: fresh_window.read_job is None))
         finally:
             fresh_window.close()
             self.qt.processEvents()

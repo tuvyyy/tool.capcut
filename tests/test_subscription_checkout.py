@@ -440,7 +440,8 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         from app.ui.account_table import build_rows
         row = build_rows([account], {}, self.workspace.latest_tasks(), saved)[0]
         self.assertTrue(row.is_stale)
-        self.assertIn('Dữ liệu cũ', row.text[4])
+        self.assertEqual(row.text[4], 'Chưa đọc tự động')
+        self.assertEqual(row.text[5], '—')
         self.assertIsNotNone(row.inspection)
         with self.db.read() as session:
             from app.models import InspectionRecord

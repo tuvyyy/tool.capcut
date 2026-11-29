@@ -93,7 +93,7 @@ def build_rows(accounts, payments, tasks, inspections=None):
         if not account.demo:
             subscription = 'Chưa xác minh'
             price = renewal = checked = expires = None
-            if result:
+            if result and not stale:
                 check = ('Có ưu đãi' if result.promotion == 'FOUND' else
                          'Không có ưu đãi' if result.promotion == 'ABSENT' else
                          'Đã có Pro' if result.membership in {'PRO', 'ULTRA', 'TEAMS'} else
@@ -110,18 +110,10 @@ def build_rows(accounts, payments, tasks, inspections=None):
                 identity_display = result.identity_level or 'UNKNOWN'
                 if result.renewal_status in {'ON', 'OFF'}:
                     cancellation = status(result.renewal_status)
-                if stale:
-                    check = f'Dữ liệu cũ · {check}'
-                    source_display = f'Cũ · {source_display}'
-        expires_text = date_text(expires) if expires else ('UNKNOWN' if not account.demo and result else '—')
+        expires_text = date_text(expires) if expires else ('UNKNOWN' if not account.demo and result and not stale else '—')
         acct_status = 'Lưu trữ' if account.archived else status(account.status)
         price_text = quote_money(price, currency)
         renewal_text = quote_money(renewal, currency)
-        if not account.demo and stale:
-            if price is not None:
-                price_text = f'Cũ · {price_text}'
-            if renewal is not None:
-                renewal_text = f'Cũ · {renewal_text}'
         values = ('', num, account.email, acct_status, check, price_text,
                   renewal_text, subscription, status(pay_status), cancellation,
                   expires_text, task_text, time_text(checked), 'Chi tiết ›', '',
@@ -233,9 +225,7 @@ class AccountModel(RowsModel):
             if (item.task and item.task[0] == 'VERIFICATION_REQUIRED' and not (
                     item.task[1] == 'CHECK_CHECKOUT' and item.account.checkout_access_status == 'RESTRICTED')):
                 return 'Cần xác minh phiên (tác vụ nền)' if tooltip else 'Cần xác minh phiên'
-            if item.inspection and getattr(item.inspection, 'session_status', 'UNKNOWN') != 'UNKNOWN':
-                if item.is_stale:
-                    return 'Phiên đọc trước · dữ liệu cũ'
+            if item.inspection and not item.is_stale and getattr(item.inspection, 'session_status', 'UNKNOWN') != 'UNKNOWN':
                 label = status(item.inspection.session_status)
                 return f'{label} · {time_text(item.inspection.checked_at, True)}' if tooltip else label
         return status(state)
@@ -300,19 +290,13 @@ class AccountModel(RowsModel):
                 if item.task:
                     return f'{status(item.task[1])} · {task_status(*item.task[:2])}'
             if column == 4 and not item.account.demo:
-                return (f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}\n'
-                        f'{getattr(item.inspection, "latest_attempt_detail", "")}' if item.inspection else
-                        'Chưa có kết quả tự động cho tài khoản.')
-            if column == 5 and not item.account.demo and item.inspection:
+                if item.inspection and not item.is_stale:
+                    return f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}'
+                detail = getattr(item.inspection, 'latest_attempt_detail', '') if item.inspection else ''
+                return detail or 'Chưa có kết quả thực tế ở lượt kiểm tra gần nhất.'
+            if column == 5 and not item.account.demo and item.inspection and not item.is_stale:
                 read = item.inspection
                 scope = status(read.price_scope)
-                if item.is_stale:
-                    return f'{item.text[column]} · Dữ liệu cũ ({time_text(read.checked_at, True)})\nLượt kiểm tra gần nhất chưa xác minh lại giá.'
-                last_priced = getattr(read, 'last_priced', None)
-                if last_priced is not None and item.text[column] == '—':
-                    prev = quote_money(last_priced.purchase_price if last_priced.purchase_price is not None else last_priced.offer_price,
-                                       last_priced.currency)
-                    return f'Lượt mới nhất chưa đọc được giá ({scope}).\nLịch sử cũ ({time_text(last_priced.checked_at, True)}): {prev}'
                 return f'{item.text[column]} · {scope}'
             if column == 18 and not item.account.demo and item.inspection:
                 return f'{item.inspection.source}\nPhạm vi giá: {status(item.inspection.price_scope)}'
