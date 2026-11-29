@@ -13,6 +13,7 @@ from app.services.google_sheets import (
     save_sheet_token,
     sync_with_sheet,
     validate_apps_script_url,
+    validate_sheet_token,
 )
 from app.ui.common import button, field, label, row
 
@@ -23,7 +24,7 @@ class GoogleSheetDialog(QDialog):
         self.window = window
         self.setWindowTitle('Liên kết Google Sheets (Đồng bộ 2 chiều)')
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(620, 440)
+        self.resize(640, 460)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -31,8 +32,9 @@ class GoogleSheetDialog(QDialog):
 
         layout.addWidget(label('Đồng bộ 2 chiều với Google Sheets', 'sectionTitle'))
         layout.addWidget(label(
-            'Kéo email mới từ Google Sheet vào AccRe và đẩy kết quả thực tế (Free/Pro, Ưu đãi, Giá mua, Trạng thái phiên, UID) '
-            'lên Sheet. Tuyệt đối không đồng bộ mật khẩu lên Google Sheet.',
+            'Kéo email mới & cập nhật Nhãn/Ghi chú từ Google Sheet vào AccRe; đẩy kết quả thực tế (Free/Pro, Ưu đãi, Giá mua, '
+            'Nguồn giá, Danh tính, Trạng thái dữ liệu, Thanh toán, Tự gia hạn, UID) lên Sheet mà không ghi đè Nhãn/Ghi chú vừa sửa trên Sheet. '
+            'Tuyệt đối không đồng bộ mật khẩu.',
             'muted', True,
         ))
 
@@ -47,20 +49,20 @@ class GoogleSheetDialog(QDialog):
         token_stored = has_sheet_token()
 
         self.url_input = field(saved_url, placeholder='https://script.google.com/macros/s/.../exec')
-        self.token_input = field(placeholder='Tùy chọn · khớp SHARED_TOKEN trong Apps Script (để trống nếu giữ nguyên)')
+        self.token_input = field(placeholder='Bắt buộc (>= 8 ký tự) · khớp SHARED_TOKEN trong Apps Script (để trống nếu giữ nguyên)')
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.token_status = label(
             'Đã lưu mã bảo mật trong Windows Credential Manager (ẩn giá trị)' if token_stored
-            else 'Chưa đặt mã bảo mật (tùy chọn)',
+            else 'Chưa đặt mã bảo mật (bắt buộc trước khi đồng bộ)',
             'muted', True,
         )
         self.clear_token = QCheckBox('Xóa mã bảo mật đã lưu')
         self.clear_token.setEnabled(token_stored)
-        self.auto_push = QCheckBox('Tự động đẩy kết quả lên Google Sheet sau mỗi lượt kiểm tra xong')
+        self.auto_push = QCheckBox('Tự động đẩy kết quả lên Google Sheet sau mỗi lượt kiểm tra / đối soát xong')
         self.auto_push.setChecked(auto_push)
 
-        form.addRow('Apps Script URL', self.url_input)
-        form.addRow('Mã bảo mật', self.token_input)
+        form.addRow('Apps Script URL *', self.url_input)
+        form.addRow('Mã bảo mật *', self.token_input)
         form.addRow('Trạng thái mã', self.token_status)
         if token_stored:
             form.addRow('', self.clear_token)
@@ -73,14 +75,14 @@ class GoogleSheetDialog(QDialog):
         gbox.setContentsMargins(12, 10, 12, 10)
         gbox.setSpacing(6)
         ghead = row(8)
-        ghead.addWidget(label('Thiết lập nhanh trong 3 bước (không cần Google Cloud API)', 'cardTitle'))
+        ghead.addWidget(label('Thiết lập nhanh trong 3 bước (tự động nâng cấp tiêu đề cũ, không lệch cột)', 'cardTitle'))
         ghead.addStretch()
         ghead.addWidget(button('Sao chép mã Apps Script', self.copy_script))
         gbox.addLayout(ghead)
         gbox.addWidget(label(
-            '1. Mở Google Sheet của bạn -> Tiện ích mở rộng -> Apps Script.\n'
-            '2. Xóa mã mặc định, dán mã vừa sao chép (tùy chọn đặt SHARED_TOKEN) -> bấm Lưu.\n'
-            '3. Bấm Triển khai -> Triển khai mới -> Ứng dụng web -> Quyền truy cập: "Bất kỳ ai" -> Sao chép URL /exec dán vào ô trên.',
+            '1. Mở Google Sheet -> Tiện ích mở rộng -> Apps Script.\n'
+            '2. Dán mã vừa sao chép và ĐỔI SHARED_TOKEN thành chuỗi bí mật >= 8 ký tự -> bấm Lưu.\n'
+            '3. Bấm Triển khai -> Triển khai mới -> Ứng dụng web -> Quyền truy cập: "Bất kỳ ai" -> dán URL /exec và đúng SHARED_TOKEN vào trên.',
             'muted', True,
         ))
         layout.addWidget(guide)
@@ -104,23 +106,26 @@ class GoogleSheetDialog(QDialog):
 
     def copy_script(self):
         QApplication.clipboard().setText(APPS_SCRIPT_TEMPLATE)
-        self.feedback.setText('Đã sao chép mã Google Apps Script vào clipboard. Dán vào Tiện ích mở rộng -> Apps Script trên Google Sheet.')
+        self.feedback.setText('Đã sao chép mã Google Apps Script vào clipboard. Nhớ đổi SHARED_TOKEN (>= 8 ký tự) trước khi triển khai.')
 
-    def _persist_settings(self, require_url=True):
+    def _persist_settings(self, require_ready=True):
         raw_url = self.url_input.text().strip()
-        clean_url = validate_apps_script_url(raw_url) if (require_url or raw_url) else ''
-        self.window.preferences.setValue('google_sheet_url', clean_url)
-        self.window.preferences.setValue('google_sheet_auto_push', self.auto_push.isChecked())
-        self.window.preferences.sync()
+        clean_url = validate_apps_script_url(raw_url) if (require_ready or raw_url) else ''
         if self.clear_token.isChecked():
             save_sheet_token('')
         elif self.token_input.text():
             save_sheet_token(self.token_input.text())
-        return clean_url, load_sheet_token()
+        token = load_sheet_token()
+        if require_ready:
+            token = validate_sheet_token(token)
+        self.window.preferences.setValue('google_sheet_url', clean_url)
+        self.window.preferences.setValue('google_sheet_auto_push', self.auto_push.isChecked())
+        self.window.preferences.sync()
+        return clean_url, token
 
     def save_only(self):
         try:
-            self._persist_settings(require_url=False)
+            self._persist_settings(require_ready=False)
         except WorkflowError as error:
             self.feedback.setText(str(error))
             return
@@ -133,7 +138,7 @@ class GoogleSheetDialog(QDialog):
 
     def run_sync(self, mode):
         try:
-            url, token = self._persist_settings(require_url=True)
+            url, token = self._persist_settings(require_ready=True)
         except WorkflowError as error:
             self.feedback.setText(str(error))
             return
@@ -153,13 +158,18 @@ class GoogleSheetDialog(QDialog):
                 self._set_busy(False)
             kind, res = payload
             if kind == 'pull':
-                msg = f"Đã kéo từ Sheet: thêm {res['added']} email mới · {res['duplicates']} trùng · {res['invalid']} bỏ qua."
+                c_note = f" · {len(res['conflicts'])} xung đột (giữ bản Sheet)" if res['conflicts'] else ''
+                msg = (f"Đã kéo từ Sheet: thêm {res['added']} email mới · cập nhật {res['updated_metadata']} Nhãn/Ghi chú"
+                       f"{c_note} · bỏ qua {res['invalid']}.")
             elif kind == 'push':
-                msg = f"Đã đẩy {res['pushed']} tài khoản lên Google Sheet (cập nhật {res['updated']} · thêm mới {res['created']})."
+                c_note = f" · giữ nguyên {len(res['conflicts'])} ô Nhãn/Ghi chú trên Sheet" if res['conflicts'] else ''
+                msg = f"Đã đẩy {res['pushed']} tài khoản lên Google Sheet (cập nhật {res['updated']} · thêm mới {res['created']}{c_note})."
             else:
                 p1, p2 = res['pulled'], res['pushed']
-                msg = (f"Đồng bộ 2 chiều xong: kéo về +{p1['added']} email mới · "
-                       f"đẩy lên {p2['pushed']} tài khoản (cập nhật {p2['updated']}, thêm {p2['created']}).")
+                c_count = len(res['conflicts'])
+                c_note = f' · {c_count} xung đột đã giữ bản Sheet' if c_count else ''
+                msg = (f"Đồng bộ 2 chiều xong: kéo về +{p1['added']} email · cập nhật {p1['updated_metadata']} Nhãn/Ghi chú · "
+                       f"đẩy lên {p2['pushed']} tài khoản (cập nhật {p2['updated']}, thêm {p2['created']}{c_note}).")
             if self.isVisible():
                 self.feedback.setText(msg)
             self.window.saved(msg)

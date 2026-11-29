@@ -19,7 +19,7 @@ from app.services.demo import seed_demo
 from app.services.tasks import TERMINAL, TaskStore
 from app.ui import accounts, payments, subscriptions
 from app.ui.sheets import open_google_sheets
-from app.services.google_sheets import load_sheet_token, push_to_sheet, validate_apps_script_url
+from app.services.google_sheets import load_sheet_token, push_to_sheet, validate_apps_script_url, validate_sheet_token
 from app.ui.account_table import HEADERS, RECONCILE, SESSION_COLUMN, AccountTable, build_rows
 from app.ui.common import Form, button, choices, field, label, money, row, status
 from app.ui.logs import LogPanel
@@ -420,9 +420,9 @@ class MainWindow(QMainWindow):
             return
         try:
             url = validate_apps_script_url(raw_url)
+            token = validate_sheet_token(load_sheet_token())
         except WorkflowError:
             return
-        token = load_sheet_token()
         workspace = self.workspaces[False]
         self.background(
             lambda: push_to_sheet(url, workspace, token=token),
