@@ -763,6 +763,7 @@ class MainWindow(QMainWindow):
         item = self.single()
         if item:
             payments.reconcile(self, item)
+            self.auto_push_google_sheet()
 
     def open_subscription(self):
         item = self.single()
@@ -776,6 +777,7 @@ class MainWindow(QMainWindow):
 
     def verify_item(self, item):
         subscriptions.verify_subscription(self, item)
+        self.auto_push_google_sheet()
 
     def check_offer(self):
         self.start_tasks('CHECK_OFFER', selection_only=self.demo)
