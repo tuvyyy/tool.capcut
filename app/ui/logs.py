@@ -4,7 +4,7 @@ from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QStyle, QStyledItemDelegate,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QMenu, QStyle, QStyledItemDelegate,
                                QTableView, QVBoxLayout)
 
 from app.core.offer_check import OfferCheckStatus
@@ -125,18 +125,23 @@ class LogPanel(QFrame):
         header = row(4)
         header.addWidget(label('Nhật ký', 'sectionTitle'))
         self.count_label = label('0', 'pill')
-        header.addWidget(self.count_label)
+        header.addWidget(self.count_label, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch()
         self.layout_button = button('Đặt dưới', self.window.toggle_log_layout, ghost=True,
                                     tip='Chuyển nhật ký sang ngang phía dưới hoặc tách 2 cột cạnh bảng')
         header.addWidget(self.layout_button)
-        header.addWidget(button('Sao chép', self.copy, ghost=True, tip='Sao chép các dòng đã chọn hoặc đang hiển thị'))
-        header.addWidget(button('CSV', self.export, ghost=True, tip='Xuất nhật ký ra tệp CSV'))
-        header.addWidget(button('Xóa', self.clear, ghost=True, tip='Xóa hiển thị (giữ lịch sử trong SQLite)'))
+        actions = button('Thao tác', ghost=True, tip='Sao chép, xuất CSV hoặc xóa hiển thị nhật ký')
+        actions_menu = QMenu(actions)
+        actions_menu.addAction('Sao chép nhật ký', self.copy)
+        actions_menu.addAction('Xuất nhật ký ra CSV', self.export)
+        actions_menu.addAction('Xóa hiển thị nhật ký', self.clear)
+        actions.setMenu(actions_menu)
+        header.addWidget(actions)
         layout.addLayout(header)
 
         filters = row(6)
         self.search = field(placeholder='Tìm trong nhật ký…')
+        self.search.setProperty('role', 'search')
         self.search.textChanged.connect(self.render)
         filters.addWidget(self.search, 1)
         self.severity = choices([('', 'Tất cả mức'), ('INFO', 'Thông tin'), ('WARNING', 'Cảnh báo'), ('ERROR', 'Lỗi')])

@@ -14,7 +14,7 @@ from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state
 HEADERS = ('✓', 'STT', 'Email', 'Tài khoản', 'Ưu đãi', 'Giá mua', 'Gia hạn', 'Gói',
            'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live',
            'Tên gói', 'Tiền tệ', 'Chu kỳ', 'Nguồn dữ liệu', 'Xác minh danh tính')
-WIDTHS = (40, 44, 224, 96, 120, 88, 86, 84, 110, 102, 98, 144, 104, 86, 146, 100, 70, 96, 130, 138)
+WIDTHS = (36, 44, 208, 96, 116, 86, 84, 84, 110, 102, 98, 134, 104, 90, 138, 100, 70, 96, 130, 138)
 DEFAULT_HIDDEN_COLUMNS = frozenset({1, 3, 8, 9, 10, 12, 15, 16, 17, 18, 19})
 SESSION_COLUMN = 14
 TASK_COLUMN = 11
@@ -663,7 +663,7 @@ class AccountTable(QTableView):
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(48)
+        self.verticalHeader().setDefaultSectionSize(42)
         header = self.horizontalHeader()
         header.setMinimumSectionSize(36)
         header.setMinimumHeight(40)

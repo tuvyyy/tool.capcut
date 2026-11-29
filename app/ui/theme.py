@@ -4,21 +4,21 @@ from PySide6.QtWidgets import QApplication
 
 THEMES = {
     'Light': dict(
-        stage='#f1f5f9',
+        stage='#edf1f7',
         surface='#ffffff',
-        line='#e2e8f0',
-        row_line='#eef2f6',
+        line='#dbe2ee',
+        row_line='#edf0f6',
         line_strong='#cbd5e1',
-        ink='#0f172a',
-        muted='#64748b',
-        alt='#fafbfd',
-        header='#f8fafc',
-        hover='#f4f7fb',
-        selected='#e8f1ff',
-        selected_border='#bfdbfe',
-        running_bg='#eff6ff',
-        accent='#2563eb',
-        accent_hover='#1d4ed8',
+        ink='#17233d',
+        muted='#536581',
+        alt='#f8faff',
+        header='#f1f4fa',
+        hover='#eff3fc',
+        selected='#e9edff',
+        selected_border='#bdc8fb',
+        running_bg='#eef2ff',
+        accent='#4649d7',
+        accent_hover='#383ab8',
         onaccent='#ffffff',
         danger='#dc2626',
         danger_bg='#fef2f2',
@@ -26,15 +26,20 @@ THEMES = {
         warn='#b45309',
         mark='#fffbeb',
         warn_border='#fde68a',
-        teal='#059669',
+        teal='#047858',
         success_bg='#ecfdf5',
         success_border='#a7f3d0',
-        chrome='#ffffff',
-        chrome_text='#0f172a',
-        badge_bg='#eff6ff',
-        badge_fg='#1d4ed8',
-        badge_border='#bfdbfe',
-        selection_bar='#eff6ff',
+        chrome='#111d36',
+        chrome_end='#252c59',
+        chrome_border='#303b64',
+        chrome_text='#f6f8ff',
+        chrome_muted='#c1cbe1',
+        chrome_hover='#36416b',
+        chrome_selected='#414a79',
+        badge_bg='#eef0ff',
+        badge_fg='#383bb0',
+        badge_border='#cbd1fc',
+        selection_bar='#edf1ff',
         pro_bg='#f5f3ff',
         pro_fg='#7c3aed',
         pro_border='#ddd6fe',
@@ -46,21 +51,21 @@ THEMES = {
         neutral_border='#e2e8f0',
     ),
     'Dark': dict(
-        stage='#0b1120',
-        surface='#111a2c',
-        line='#1e2d44',
-        row_line='#19263b',
-        line_strong='#334155',
+        stage='#0d1323',
+        surface='#141d31',
+        line='#29354d',
+        row_line='#202c43',
+        line_strong='#43516d',
         ink='#f1f5f9',
         muted='#94a3b8',
-        alt='#141f33',
-        header='#131f33',
-        hover='#1a2942',
-        selected='#1d3557',
-        selected_border='#3b82f6',
-        running_bg='#152c4d',
-        accent='#3b82f6',
-        accent_hover='#2563eb',
+        alt='#172238',
+        header='#1a253b',
+        hover='#202e49',
+        selected='#262f55',
+        selected_border='#5665b5',
+        running_bg='#242f54',
+        accent='#515be1',
+        accent_hover='#414bc4',
         onaccent='#ffffff',
         danger='#f87171',
         danger_bg='#2c161d',
@@ -71,12 +76,17 @@ THEMES = {
         teal='#34d399',
         success_bg='#0f2e26',
         success_border='#115e59',
-        chrome='#111a2c',
-        chrome_text='#f8fafc',
-        badge_bg='#1e3a5f',
-        badge_fg='#93c5fd',
-        badge_border='#2563eb',
-        selection_bar='#162742',
+        chrome='#131d36',
+        chrome_end='#282e58',
+        chrome_border='#38456e',
+        chrome_text='#f6f8ff',
+        chrome_muted='#c1cbe1',
+        chrome_hover='#35406a',
+        chrome_selected='#414b7d',
+        badge_bg='#252e53',
+        badge_fg='#bbcafb',
+        badge_border='#4e5ead',
+        selection_bar='#1e2847',
         pro_bg='#2e1a47',
         pro_fg='#d8b4fe',
         pro_border='#6d28d9',
@@ -123,46 +133,53 @@ def apply_theme(name):
 
         /* Top bar */
         QFrame#top {
-            background: $chrome;
-            border: 1px solid $line;
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $chrome, stop:1 $chrome_end);
+            border: 1px solid $chrome_border;
             border-radius: 12px;
         }
         QLabel#brand {
             color: $chrome_text;
-            font-size: 16px;
+            font-size: 21px;
             font-weight: 700;
-            letter-spacing: -0.2px;
         }
+        QFrame#top QPushButton[ghost="true"] { color: $chrome_muted; }
+        QFrame#top QPushButton[ghost="true"]:hover,
+        QFrame#top QPushButton[ghost="true"]:focus {
+            background: $chrome_hover;
+            color: $chrome_text;
+        }
+        QFrame#top QPushButton[ghost="true"]:checked { background: $chrome_selected; color: $chrome_text; }
         QToolButton#version {
-            background: $badge_bg;
-            color: $badge_fg;
-            padding: 2px 8px;
-            border: none;
-            border-radius: 999px;
+            background: $chrome_hover;
+            color: $chrome_text;
+            padding: 3px 7px;
+            border: 1px solid $chrome_selected;
+            border-radius: 6px;
             font-size: 11px;
             font-weight: 700;
         }
+        QToolButton#version:hover, QToolButton#version:focus { background: $chrome_selected; }
         QLabel#topStatus {
-            color: $teal;
-            background: $success_bg;
+            color: #b1f1d5;
+            background: #223f43;
             padding: 4px 10px;
-            border-radius: 999px;
+            border-radius: 7px;
             font-size: 12px;
             font-weight: 600;
         }
         QLabel#topStatus[tone="busy"] {
-            color: $badge_fg;
-            background: $badge_bg;
+            color: #dae4ff;
+            background: $chrome_hover;
         }
         QLabel#topStatus[tone="danger"] {
-            color: $danger;
-            background: $danger_bg;
+            color: #ffd9dd;
+            background: #59333f;
         }
 
         /* Typography */
-        QLabel#sectionTitle { font-size: 15px; font-weight: 700; color: $ink; }
+        QLabel#sectionTitle { font-size: 17px; font-weight: 700; color: $ink; }
         QLabel#cardTitle { font-size: 12px; font-weight: 600; color: $muted; }
-        QLabel#statValue { font-size: 22px; font-weight: 700; color: $ink; }
+        QLabel#statValue { font-size: 27px; font-weight: 700; color: $ink; }
         QLabel#statValue[tone="success"] { color: $teal; }
         QLabel#statValue[tone="attention"] { color: $warn; }
         QLabel#statSub { font-size: 12px; color: $muted; }
@@ -172,7 +189,7 @@ def apply_theme(name):
             background: $alt;
             color: $ink;
             border: 1px solid $line;
-            border-radius: 999px;
+            border-radius: 8px;
             padding: 2px 9px;
             font-size: 11px;
             font-weight: 600;
@@ -207,6 +224,10 @@ def apply_theme(name):
             border: 1px solid $line;
             border-radius: 12px;
         }
+        QFrame#kpiCard[tone="accounts"] { border-top: 3px solid $accent; }
+        QFrame#kpiCard[tone="offers"] { border-top: 3px solid $teal; }
+        QFrame#kpiCard[tone="payments"] { border-top: 3px solid $pro_fg; }
+        QFrame#kpiCard[tone="budget"] { border-top: 3px solid $warn; }
         QFrame#strip {
             background: $surface;
             border: 1px solid $line;
@@ -216,6 +237,10 @@ def apply_theme(name):
             background: $selection_bar;
             border: 1px solid $selected_border;
             border-radius: 9px;
+        }
+        QFrame#selectionBar QPushButton {
+            padding: 4px 7px;
+            min-height: 18px;
         }
         QFrame#drawerCard {
             background: $alt;
@@ -246,7 +271,7 @@ def apply_theme(name):
         QLabel#workflowStage {
             color: $badge_fg;
             background: $badge_bg;
-            border-radius: 999px;
+            border-radius: 7px;
             padding: 3px 10px;
             font-size: 12px;
             font-weight: 700;
@@ -266,6 +291,7 @@ def apply_theme(name):
         }
         QPushButton:hover { background: $hover; border-color: $line_strong; }
         QPushButton:pressed { background: $selected; border-color: $accent; }
+        QPushButton:focus { border-color: $accent; }
         QPushButton:disabled { background: $alt; color: $muted; border-color: $line; }
 
         QPushButton[primary="true"]:enabled {
@@ -316,17 +342,12 @@ def apply_theme(name):
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
             border-color: $accent;
         }
+        QLineEdit[role="search"] { background: $alt; }
         QAbstractSpinBox QLineEdit {
             border: none;
             padding: 0;
             min-height: 0;
             background: transparent;
-        }
-        QComboBox::drop-down {
-            subcontrol-origin: padding;
-            subcontrol-position: top right;
-            width: 24px;
-            border: none;
         }
         QCheckBox { spacing: 7px; color: $ink; }
         QCheckBox::indicator {
@@ -366,7 +387,6 @@ def apply_theme(name):
             padding: 9px 10px;
             font-size: 11px;
             font-weight: 700;
-            letter-spacing: 0.3px;
             text-align: left;
         }
         QHeaderView::section:hover {

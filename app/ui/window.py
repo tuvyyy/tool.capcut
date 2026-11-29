@@ -2,7 +2,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QItemSelectionModel, QSettings, Qt, QThreadPool, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -35,7 +35,10 @@ def app_mark():
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor('#2563eb'))
+    fill = QLinearGradient(4, 2, 43, 46)
+    fill.setColorAt(0, QColor('#7d83ff'))
+    fill.setColorAt(1, QColor('#4b4dcf'))
+    painter.setBrush(fill)
     painter.drawRoundedRect(2, 2, 44, 44, 12, 12)
     painter.setPen(QPen(QColor('#ffffff'), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     painter.drawLine(24, 13, 14, 34)
@@ -103,7 +106,7 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.logs)
         self.splitter.setStretchFactor(0, 7)
         self.splitter.setStretchFactor(1, 3)
-        self.splitter.setSizes([965, 400])
+        self.splitter.setSizes([1040, 360])
         self.logs_button.setChecked(True)
         outer.addWidget(self.splitter, 1)
         self.drawer = Drawer(self)
@@ -143,9 +146,9 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName('top')
         line = row(10)
-        line.setContentsMargins(14, 9, 14, 9)
+        line.setContentsMargins(16, 9, 12, 9)
         mark = label()
-        mark.setPixmap(app_mark().scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        mark.setPixmap(app_mark().scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         line.addWidget(mark)
         line.addWidget(label('AccRe', 'brand'))
         release_badge = QToolButton()
@@ -203,12 +206,24 @@ class MainWindow(QMainWindow):
         pane = QFrame()
         pane.setObjectName('surfaceCard')
         layout = QVBoxLayout(pane)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(8)
         self.actions = {}
 
-        # Row 1: Primary execution + account actions
+        self.account_heading = QWidget()
+        self.account_heading_layout = row(6)
+        self.account_heading_layout.setContentsMargins(0, 0, 0, 0)
+        self.account_heading_layout.addWidget(label('Tài khoản', 'sectionTitle'))
+        self.account_heading_layout.addStretch()
+        self.actions['export'] = button('Xuất', self.export_menu, ghost=True, tip='Xuất CSV / Excel / TXT')
+        self.account_columns = button('Cột', self.columns, ghost=True, tip='Ẩn hoặc hiện thêm cột kỹ thuật')
+        self.account_heading_layout.addWidget(self.actions['export'])
+        self.account_heading_layout.addWidget(self.account_columns)
+        self.account_heading.setLayout(self.account_heading_layout)
+        layout.addWidget(self.account_heading)
+
         primary = row(8)
+        self.account_toolbar = primary
         self.start = button('Bắt đầu', self.start_tasks, True)
         primary.addWidget(self.start)
         self.kind = choices([(None, 'Chọn tác vụ'), ('CHECK_ACCOUNT', 'Kiểm tra dữ liệu'),
@@ -219,19 +234,16 @@ class MainWindow(QMainWindow):
         self.kind.setToolTip('Chạy cho dòng đã chọn hoặc toàn bộ tài khoản đang hoạt động.')
         self.kind.setMinimumWidth(160)
         primary.addWidget(self.kind)
+        primary.addStretch()
         for key, text, callback in [('import', 'Nhập tệp', self.choose_import),
                                     ('add', '+ Thêm', lambda: accounts.add_account(self))]:
             self.actions[key] = button(text, callback)
             primary.addWidget(self.actions[key])
-        primary.addStretch()
-        self.actions['export'] = button('Xuất', self.export_menu, ghost=True, tip='Xuất CSV / Excel / TXT')
-        primary.addWidget(self.actions['export'])
-        primary.addWidget(button('Cột', self.columns, ghost=True, tip='Ẩn hoặc hiện thêm cột kỹ thuật'))
         layout.addLayout(primary)
 
-        # Row 2: Search & filters (clean and spacious in 2-column mode)
         filters = row(8)
         self.search = field(placeholder='Tìm email, nhãn, ghi chú…')
+        self.search.setProperty('role', 'search')
         self.search.setMinimumWidth(160)
         filters.addWidget(self.search, 1)
         self.filter = choices([('', 'Tất cả trạng thái'), ('unchecked', 'Chưa kiểm tra'), ('offer', 'Có ưu đãi'),
@@ -250,20 +262,21 @@ class MainWindow(QMainWindow):
         self.selection_bar.setObjectName('selectionBar')
         sel_row = row(6)
         sel_row.setContentsMargins(10, 6, 10, 6)
-        self.selection_label = label('Đã chọn 0 tài khoản', 'bodyValue')
+        self.selection_label = label('0 đã chọn', 'bodyValue')
         sel_row.addWidget(self.selection_label)
         sel_row.addSpacing(4)
         for key, text, callback, detail in (
             ('edit', 'Sửa', self.edit_selection, 'Chỉnh sửa trạng thái, nhãn hoặc ghi chú'),
             ('subscription', 'Mở CapCut', self.open_subscription, 'Mở trang tài khoản chính thức trong hồ sơ riêng'),
             ('offer', 'Giá mô phỏng', self.check_offer, 'Lấy giá mẫu trong chế độ Mô phỏng'),
-            ('check', 'Kiểm tra SQLite', lambda: self.start_tasks('CHECK_ACCOUNT', selection_only=True), 'Kiểm tra email và dữ liệu SQLite'),
+            ('check', 'Kiểm tra', lambda: self.start_tasks('CHECK_ACCOUNT', selection_only=True), 'Kiểm tra email và dữ liệu SQLite'),
             ('checkout', 'Thanh toán', self.checkout, 'Xác nhận giá và giữ ngân sách trước khi mua'),
             ('reconcile', 'Đối soát', self.reconcile, 'Ghi kết quả từ biên nhận thanh toán'),
             ('verify', 'Xác minh hủy', self.verify_selection, 'Xác minh Pro, tắt gia hạn và hoàn tất'),
             ('delete', 'Lưu trữ', self.delete_selection, 'Lưu trữ hoặc khôi phục tài khoản'),
         ):
             self.actions[key] = button(text, callback, tip=detail)
+            self.actions[key].setMinimumHeight(29)
             sel_row.addWidget(self.actions[key])
         sel_row.addStretch()
         self.selection_bar.setLayout(sel_row)
@@ -371,6 +384,17 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, 'account_heading'):
+            compact = event.size().height() < 740
+            if compact != self.account_heading.isHidden():
+                toolbar = self.account_toolbar if compact else self.account_heading_layout
+                toolbar.addWidget(self.actions['export'])
+                toolbar.addWidget(self.account_columns)
+                self.account_heading.setVisible(not compact)
+                contents = self.centralWidget().layout()
+                vertical_margin = 8 if compact else 12
+                contents.setContentsMargins(16, vertical_margin, 16, vertical_margin)
+                contents.setSpacing(7 if compact else 10)
         if hasattr(self, 'drawer'):
             self.position_drawer()
 
@@ -603,7 +627,7 @@ class MainWindow(QMainWindow):
         self.actions['subscription'].setVisible(not self.demo)
         self.selection_bar.setVisible(bool(selected))
         if selected:
-            self.selection_label.setText(f'Đã chọn {len(selected):,} tài khoản')
+            self.selection_label.setText(f'{len(selected):,} đã chọn')
         mapped = {'subscription_step': 'verify', 'account_session': 'subscription'}
         if not step.disabled and step.action and not switches.get(mapped.get(step.action, step.action), ready):
             reason = reasons.get(mapped.get(step.action, step.action), 'Đợi thao tác hiện tại hoàn tất.')

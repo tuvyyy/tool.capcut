@@ -39,7 +39,7 @@ def _card(title='', spacing=8):
 
 
 class Statistics(QWidget):
-    """Four crisp KPI cards keeping all 8 metric keys accessible without visual clutter."""
+    """Show account, offer, payment and budget totals."""
 
     def __init__(self, window):
         super().__init__()
@@ -49,7 +49,7 @@ class Statistics(QWidget):
         self.metrics = {}
 
         # Card 1: Accounts (total + free/pro breakdown)
-        card1, box1 = self._kpi_card('Tài khoản')
+        card1, box1 = self._kpi_card('Tổng tài khoản', 'accounts')
         self.metrics['total'] = label('0', 'statValue')
         box1.addWidget(self.metrics['total'])
         sub1 = row(8)
@@ -64,16 +64,15 @@ class Statistics(QWidget):
         layout.addWidget(card1, 1)
 
         # Card 2: Offers found
-        card2, box2 = self._kpi_card('Có ưu đãi')
+        card2, box2 = self._kpi_card('Có ưu đãi', 'offers')
         self.metrics['offers'] = label('0', 'statValue')
         self.metrics['offers'].setProperty('tone', 'success')
         box2.addWidget(self.metrics['offers'])
-        self._offer_line = label('Tài khoản có giá khuyến mãi', 'statSub')
-        box2.addWidget(self._offer_line)
+        box2.addStretch()
         layout.addWidget(card2, 1)
 
         # Card 3: Payments & renewal status
-        card3, box3 = self._kpi_card('Đã thanh toán')
+        card3, box3 = self._kpi_card('Đã thanh toán', 'payments')
         self.metrics['paid'] = label('0', 'statValue')
         self.metrics['paid'].setProperty('tone', 'success')
         box3.addWidget(self.metrics['paid'])
@@ -87,22 +86,24 @@ class Statistics(QWidget):
         layout.addWidget(card3, 1)
 
         # Card 4: Spent + Budget button
-        card4, box4 = self._kpi_card('Tổng chi phí')
+        card4, box4 = self._kpi_card('Tổng chi phí', 'budget')
         top4 = row(6)
         self.metrics['spent'] = label('0 ₫', 'statValue')
         top4.addWidget(self.metrics['spent'], 1)
-        top4.addWidget(button('Ngân sách', window.show_funds, tip='Xem hạn mức ngày/phiên và rủi ro gia hạn.'))
+        top4.addWidget(button('Ngân sách', window.show_funds, ghost=True,
+                              tip='Xem hạn mức ngày/phiên và rủi ro gia hạn.'))
         box4.addLayout(top4)
         self._budget_line = label('Còn lại trong ngày: —', 'statSub')
         box4.addWidget(self._budget_line)
         layout.addWidget(card4, 1)
 
     @staticmethod
-    def _kpi_card(title):
+    def _kpi_card(title, tone):
         card = QFrame()
         card.setObjectName('kpiCard')
+        card.setProperty('tone', tone)
         box = QVBoxLayout(card)
-        box.setContentsMargins(14, 8, 14, 8)
+        box.setContentsMargins(14, 9, 14, 10)
         box.setSpacing(2)
         box.addWidget(label(title, 'cardTitle'))
         return card, box
