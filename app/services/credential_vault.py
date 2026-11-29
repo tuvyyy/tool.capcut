@@ -9,6 +9,7 @@ from app.core.state_machine import WorkflowError
 try:
     import pywintypes
     import win32cred
+    import win32timezone  # CredRead imports this at runtime when decoding timestamps.
 except ImportError:  # pragma: no cover - non-Windows fallback
     pywintypes = None
     win32cred = None

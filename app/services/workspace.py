@@ -5,7 +5,7 @@ from sqlalchemy import exists, func, insert, or_, select
 
 from app.core.budget_manager import RESERVED, authorize, budget_lock, local_day, totals
 from app.core.offer_check import OBSERVED_OFFERS, OfferCheckStatus, account_offer_status, offer_payment_block
-from app.core.quote import FOREIGN_QUOTE, OBSERVED_PRICE_SCOPES, PERIODS, VND, currency_code, inspection_amounts
+from app.core.quote import FOREIGN_QUOTE, OBSERVED_PRICE_SCOPES, PERIODS, VND, LiveCheckoutQuote, currency_code, inspection_amounts
 from app.core.security import normalize_email, redact, required_evidence, safe_text
 from app.core.state_machine import OfferState, Platform, State, VERIFIED_CANCELLATION, WorkflowError, transition
 from app.models import (Account, Activity, InspectionRecord, Payment, PaymentReview, RenewalReview, Settings,
@@ -13,7 +13,7 @@ from app.models import (Account, Activity, InspectionRecord, Payment, PaymentRev
 from app.providers.base_provider import OfferOrigin, OfferProvider, PaymentResult
 from app.providers.billing_receipt import ReceiptSource
 from app.providers.subscription_provider import CancellationStatus, SubscriptionSource
-from app.services.payment_reconciliation import UNRESOLVED_PAYMENTS, record_receipt
+from app.services.payment_reconciliation import LIVE_CHECKOUT_PREFIX, UNRESOLVED_PAYMENTS, record_receipt
 
 
 def log(session, category, message, level='INFO', *, account_id=None, worker_id=None, task_id=None):
@@ -427,7 +427,8 @@ class Workspace:
             return self._begin_payment(session, payment, account, manual, approved_amount, approved_revision)
 
     def begin_assisted_payment(self, account_id, observed_email, confirmed, approved_amount,
-                               approved_renewal, approved_revision, queued_id=None, *, verify_identity=None):
+                               approved_renewal, approved_revision, queued_id=None, *, verify_identity=None,
+                               checkout_inspection_id=None):
         if not confirmed:
             raise WorkflowError('Cần xác nhận giao dịch.')
         with self.db.write() as session:
@@ -444,14 +445,45 @@ class Workspace:
                 raise WorkflowError(block)
             if approved_revision != account.offer_revision:
                 raise WorkflowError('Ưu đãi hoặc điều khoản đã thay đổi. Hãy xác nhận lại.')
-            if approved_amount != account.offer_price or approved_renewal != account.renewal_price:
+            quote = None
+            if checkout_inspection_id is not None:
+                quote = self._approved_live_quote(session, account, checkout_inspection_id)
+            expected_amount = quote.total if quote else account.offer_price
+            if approved_amount != expected_amount or approved_renewal != account.renewal_price:
                 raise WorkflowError('Giá trên nền tảng đã thay đổi. Ghi lại báo giá trước khi tiếp tục.')
             payment = self._enqueue(session, account) if queued_id is None else get(session, Payment, queued_id)
             if payment.account_id != account.id:
                 raise WorkflowError('Giao dịch không thuộc tài khoản đã đối chiếu.')
-            return self._begin_payment(session, payment, account, True, approved_amount, approved_revision)
+            if quote and quote.reference:
+                reference = LIVE_CHECKOUT_PREFIX + quote.reference
+                if session.scalar(select(Payment.id).where(Payment.checkout_session_id == reference)) is not None:
+                    raise WorkflowError('Tham chiếu checkout đã được dùng. Kiểm tra lịch sử giao dịch.')
+                payment.checkout_session_id = reference
+            return self._begin_payment(session, payment, account, True, approved_amount, approved_revision,
+                                       final_amount=quote.total if quote else None)
 
-    def _begin_payment(self, session, payment, account, manual, approved_amount, approved_revision):
+    @staticmethod
+    def _approved_live_quote(session, account, inspection_id):
+        read = session.scalar(select(InspectionRecord).where(InspectionRecord.account_id == account.id)
+                              .order_by(InspectionRecord.id.desc()).limit(1))
+        task = session.scalar(select(TaskRecord).where(TaskRecord.account_id == account.id,
+            TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'}))
+            .order_by(TaskRecord.created_at.desc(), TaskRecord.id.desc()).limit(1))
+        now = utc_now()
+        if (not read or read.id != inspection_id or not task or task.id != read.task_id or task.status != 'SUCCESS'
+                or task.kind != 'CHECK_CHECKOUT' or not now - timedelta(minutes=5) <= read.checked_at <= now
+                or read.price_scope != 'CHECKOUT_FINAL' or read.checkout_read_status != 'PASS'
+                or read.identity_level != 'EXACT' or read.observed_identity != account.email
+                or not account.capcut_uid or read.account_uid != account.capcut_uid or not read.checkout_details):
+            raise WorkflowError('Báo giá checkout cần được đọc lại trên đúng hồ sơ trước khi phê duyệt.')
+        quote = LiveCheckoutQuote(**read.checkout_details).checked()
+        if (account.platform != Platform.WEB or quote.plan != account.plan or quote.currency != VND
+                or quote.currency != account.offer_currency or quote.period != account.offer_billing_period
+                or quote.renewal is None or quote.renewal != account.renewal_price):
+            raise WorkflowError('Gói, tiền tệ, chu kỳ hoặc giá gia hạn chưa khớp báo giá đã duyệt.')
+        return quote
+
+    def _begin_payment(self, session, payment, account, manual, approved_amount, approved_revision, *, final_amount=None):
         if not account.demo and account.checkout_access_status == 'RESTRICTED':
             raise WorkflowError('CHECKOUT_RESTRICTED · Tài khoản đang bị CapCut hạn chế checkout.')
         if payment.status != 'QUEUED' or manual == payment.demo:
@@ -459,6 +491,8 @@ class Workspace:
         self._check_offer(account)
         if payment.offer_revision != account.offer_revision or payment.amount != account.offer_price:
             raise WorkflowError('Ưu đãi đã thay đổi. Bỏ mục này và thêm lại với giá mới.')
+        if final_amount is not None:
+            payment.amount = final_amount
         if ((approved_amount is not None and payment.amount != approved_amount) or
                 (approved_revision is not None and payment.offer_revision != approved_revision)):
             raise WorkflowError('Giá đã thay đổi. Hãy xác nhận lại giao dịch.')

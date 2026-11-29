@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.core.state_machine import OfferState, Platform, State
@@ -96,6 +96,7 @@ class InspectionRecord(Base):
     subscription_read_status: Mapped[str] = mapped_column(String(16), default='NOT_RUN')
     checkout_read_status: Mapped[str] = mapped_column(String(24), default='NOT_RUN')
     checkout_reason: Mapped[str] = mapped_column(String(120), default='')
+    checkout_details: Mapped[dict | None] = mapped_column(JSON)
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 

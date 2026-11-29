@@ -313,6 +313,13 @@ class Drawer(QScrollArea):
                 ('Nguồn dữ liệu', read.source),
                 ('Kiểm tra lúc', time_text(read.checked_at, True)),
             ])
+            checkout = read.checkout_details or {}
+            if checkout:
+                self._add_kv_form(read_box, [
+                    ('Gói trong checkout', checkout['plan']),
+                    ('Thuế', quote_money(checkout['tax'], read.currency) if checkout.get('tax') is not None else None),
+                    ('Phụ phí', quote_money(checkout['fees'], read.currency) if checkout.get('fees') is not None else None),
+                ])
             last_priced = getattr(read, 'last_priced', None)
             if last_priced is not None:
                 prev_buy = quote_money(last_priced.purchase_price if last_priced.purchase_price is not None else last_priced.offer_price,
@@ -379,7 +386,7 @@ class Drawer(QScrollArea):
         if receipts:
             receipt_card, receipt_box = _card('Biên nhận', spacing=5)
             receipt_sources = {ReceiptSource.USER_SUPPLIED: 'Người dùng đối chiếu',
-                               ReceiptSource.PROVIDER_VERIFIED: 'Provider thử nghiệm xác minh'}
+                               ReceiptSource.PROVIDER_VERIFIED: 'Đã đọc từ nhà cung cấp'}
             for receipt in receipts[:8]:
                 references = [f'{title} {value}' for title, value in (
                     ('Giao dịch', receipt.transaction_id), ('Hóa đơn', receipt.invoice_id),
@@ -395,7 +402,8 @@ class Drawer(QScrollArea):
         if observations:
             sub_card, sub_box = _card('Bằng chứng trạng thái gói', spacing=5)
             for observed in observations[:8]:
-                source = 'Provider thử nghiệm' if observed.source == SubscriptionSource.SANDBOX_PROVIDER else 'Người dùng đối chiếu'
+                source = {SubscriptionSource.SANDBOX_PROVIDER: 'Provider thử nghiệm',
+                          SubscriptionSource.CAPCUT_LIVE: 'Đọc trực tiếp từ CapCut'}.get(observed.source, 'Người dùng đối chiếu')
                 details = [CANCELLATION_LABELS[observed.cancellation]]
                 if observed.cancellation_on:
                     details.append(f'{TIMING_LABELS[observed.cancellation_timing]} · {date_text(observed.cancellation_on)}')

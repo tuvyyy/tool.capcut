@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QCheckBox, QFileDialog
 
 from app.core.offer_check import offer_payment_block
-from app.core.quote import FOREIGN_QUOTE, VND, parse_quote_price
+from app.core.quote import FOREIGN_QUOTE, VND, LiveCheckoutQuote, parse_quote_price
 from app.core.state_machine import Platform, State, WorkflowError
 from app.providers.base_provider import PaymentResult
 from app.providers.billing_receipt import parse_receipt
@@ -13,6 +13,7 @@ from app.providers.stripe_test_provider import StripeTestProvider
 from app.services.checkout_engine import CheckoutEngine
 from app.services.payment_reconciliation import PaymentReconciliation, UNRESOLVED_PAYMENTS
 from app.ui.common import Form, button, choices, field, label, money, time_text
+from app.ui.subscriptions import read_live_subscription
 
 
 RECEIPT_LABELS = {'PENDING': 'Đang xử lý', 'PAID': 'Đã thanh toán', 'FAILED': 'Thất bại',
@@ -93,6 +94,8 @@ def prepare_stripe_test(window, item):
 
 def open_checkout(window, item):
     account, queued = item.account, item.payment
+    observation = getattr(item, 'inspection', None)
+    quote = None
     if not account.demo and account.checkout_access_status == 'RESTRICTED':
         window.notice('CapCut đang hạn chế checkout của tài khoản này.', True)
         return
@@ -106,6 +109,9 @@ def open_checkout(window, item):
             window.notice(reason, True)
             return
         token = window.browser.require_verified(account)
+        if (account.platform == Platform.WEB and observation and not item.is_stale
+                and observation.checkout_read_status == 'PASS' and observation.checkout_details):
+            quote = LiveCheckoutQuote(**observation.checkout_details).checked()
     if queued and queued.status == 'QUEUED' and queued.offer_revision != account.offer_revision:
         window.notice('Giá hoặc điều khoản đã đổi. Mở chi tiết và bỏ mục chờ để xác nhận giá mới.', True)
         return
@@ -114,6 +120,8 @@ def open_checkout(window, item):
                    f'Tổng dự kiến {money(account.offer_price)}.')
     if account.demo:
         description += ' Chọn kết quả mô phỏng.'
+    elif quote:
+        description += '\nKiểm tra giá cuối trong cửa sổ checkout trước khi thực hiện giao dịch.'
     elif account.platform == Platform.WEB:
         description += ' Nhập giá vừa thấy trên CapCut. Kiểm tra lại giá cuối cùng trước khi tự bấm mua.'
     else:
@@ -125,6 +133,17 @@ def open_checkout(window, item):
     current_price, current_renewal = field(placeholder='VND'), field(placeholder='VND')
     if account.demo:
         form.fields.addRow('Kết quả', outcome)
+    elif quote:
+        form.fields.addRow('Tổng tiền từ checkout', label(money(quote.total)))
+        form.fields.addRow('Giá gia hạn từ checkout', label(money(quote.renewal)))
+        if quote.tax is not None:
+            form.fields.addRow('Thuế', label(money(quote.tax)))
+        if quote.fees is not None:
+            form.fields.addRow('Phụ phí', label(money(quote.fees)))
+        if quote.terms:
+            form.fields.addRow('Điều khoản gia hạn', label(quote.terms, wrap=True))
+        approval.setText('Tôi đã đối chiếu giá cuối và phê duyệt giữ ngân sách')
+        form.fields.addRow(approval)
     else:
         form.fields.addRow('Email đã đối chiếu', email)
         form.fields.addRow('Giá ưu đãi đang thấy', current_price)
@@ -141,9 +160,12 @@ def open_checkout(window, item):
                                      account.offer_revision)
                 return
             payment = service.begin_assisted_payment(
-                account.id, email.text(), approval.isChecked(), parse_quote_price(current_price.text(), VND),
-                parse_quote_price(current_renewal.text(), VND), account.offer_revision, queued_id,
-                verify_identity=lambda current: window.browser.require_verified(current, token))
+                account.id, account.email if quote else email.text(), approval.isChecked(),
+                quote.total if quote else parse_quote_price(current_price.text(), VND),
+                quote.renewal if quote else parse_quote_price(current_renewal.text(), VND),
+                account.offer_revision, queued_id,
+                verify_identity=lambda current: window.browser.require_verified(current, token),
+                checkout_inspection_id=observation.id if quote else None)
         except WorkflowError:
             window.refresh_data()
             raise
@@ -191,6 +213,12 @@ def reconcile(window, item):
                 dialog.reject()
 
         dialog.fields.addRow(button('Nhập biên nhận JSON', import_receipt))
+        if account.platform == Platform.WEB:
+            def read_receipts():
+                if window.run(lambda: read_live_subscription(window, account)):
+                    dialog.reject()
+
+            dialog.fields.addRow(button('Đọc lại biên nhận CapCut', read_receipts))
 
     def toggle(*_):
         outcome = result.currentData()

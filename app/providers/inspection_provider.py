@@ -3,9 +3,11 @@ from datetime import date
 import re
 from typing import Protocol
 
-from app.core.quote import PERIODS, VND, currency_code
+from app.core.quote import LiveCheckoutQuote, PERIODS, VND, currency_code
 from app.core.security import normalize_email, redact, required_evidence, safe_text
 from app.core.state_machine import Platform, WorkflowError
+from app.providers.billing_receipt import PaymentReceipt
+from app.providers.subscription_provider import SubscriptionSnapshot
 from tools.background_account_checker import evaluate_identity
 
 
@@ -84,6 +86,9 @@ class AccountInspection:
     checkout_read_status: str = 'NOT_RUN'
     checkout_reason: str = ''
     read_detail: str = ''
+    checkout_quote: LiveCheckoutQuote | None = None
+    subscription_observation: SubscriptionSnapshot | None = None
+    billing_receipts: tuple[tuple[str | None, PaymentReceipt], ...] = ()
 
     def checked(self, expected_email, expected_uid=''):
         expected = normalize_email(expected_email)
@@ -148,8 +153,27 @@ class AccountInspection:
         if self.subscription_read_status not in {'PASS', 'PARTIAL', 'FAILED', 'NOT_RUN'}:
             raise WorkflowError('Trạng thái đọc subscription không hợp lệ.')
         if self.checkout_read_status not in {
-                'NOT_RUN', 'PARTIAL', 'FAILED', 'ACCESS_DENIED', 'VERIFICATION_REQUIRED', 'NEEDS_LOGIN', 'NOT_VISIBLE'}:
+                'NOT_RUN', 'PASS', 'PARTIAL', 'FAILED', 'ACCESS_DENIED', 'CHECKOUT_RESTRICTED', 'PRICE_UNKNOWN',
+                'VERIFICATION_REQUIRED', 'NEEDS_LOGIN', 'NOT_VISIBLE'}:
             raise WorkflowError('Trạng thái đọc checkout chưa được kiểm chứng.')
+        if self.price_scope == 'CHECKOUT_FINAL' or self.checkout_read_status == 'PASS' or self.checkout_quote:
+            if (self.checkout_quote is None or self.price_scope != 'CHECKOUT_FINAL' or self.checkout_read_status != 'PASS'
+                    or self.identity_level != 'EXACT' or not account_uid or self.platform != Platform.WEB
+                    or (self.purchase_price, self.currency, self.period, self.renewal_price) != (
+                        self.checkout_quote.total, self.checkout_quote.currency, self.checkout_quote.period,
+                        self.checkout_quote.renewal)):
+                raise WorkflowError('Báo giá checkout cuối cần đúng danh tính, UID và số tiền đã đọc.')
+            self.checkout_quote.checked()
+        if self.subscription_observation:
+            if self.subscription_observation.account_email != expected:
+                raise VerificationRequired('SECURITY')
+            self.subscription_observation.checked()
+        if self.billing_receipts and (self.identity_level != 'EXACT' or not account_uid):
+            raise VerificationRequired('SECURITY')
+        for _, receipt in self.billing_receipts:
+            if receipt.account_email != expected:
+                raise VerificationRequired('SECURITY')
+            receipt.checked()
         if self.purchase_platform not in {'UNKNOWN', *(p.value for p in Platform)}:
             raise WorkflowError('Nền tảng mua không hợp lệ.')
         if self.cancellation_status not in {'UNKNOWN', 'ACTIVE', 'SCHEDULED', 'CANCELLED', 'EXPIRED'}:

@@ -328,6 +328,25 @@ class SubscriptionCheckoutTests(unittest.TestCase):
                 page.set_content('<main>Checkout unavailable</main>')
                 self.assertEqual(read_capcut_checkout(page, 1000)['reason'], 'UPGRADE_ENTRY_NOT_VISIBLE')
 
+    def test_checkout_reader_uses_only_new_summary_and_never_presses_pay(self):
+        from tools.background_account_checker import read_capcut_checkout
+
+        html = '''<div class="subscriptionModal-wrapper"><section class="subscriptionProductSection">
+            <h2 class="subscriptionProductSection-title">Pro</h2>
+            <dl><dt>Total due today</dt><dd>1 VND</dd></dl>
+            <button onclick="document.querySelector('aside').hidden=false">Upgrade</button>
+            </section></div><aside role="dialog" hidden><h2>Order summary</h2>
+            <dl><dt>Total due today</dt><dd>24,000 VND</dd><dt>Plan</dt><dd>CapCut Pro</dd>
+                <dt>Billing cycle</dt><dd>Monthly</dd><dt>Tax</dt><dd>2,000 VND</dd></dl>
+            <button onclick="document.body.dataset.paid='yes'">Pay</button></aside>'''
+        with sync_playwright() as p, p.chromium.launch(headless=True) as browser:
+            page = browser.new_page()
+            page.set_content(html)
+            result = read_capcut_checkout(page, 3_000)
+            self.assertEqual((result['status'], result['fields']['total']), ('CANDIDATE', '24,000 VND'))
+            self.assertIsNone(page.locator('body').get_attribute('data-paid'))
+            self.assertEqual(read_capcut_checkout(page, 3_000)['reason'], 'CHECKOUT_ALREADY_VISIBLE')
+
     def test_current_plan_scope_distinguishes_free_paid_and_missing(self):
         from tools.background_account_checker import read_capcut_account_ui, empty_steps
         with sync_playwright() as p:

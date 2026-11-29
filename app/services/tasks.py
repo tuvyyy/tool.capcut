@@ -1,4 +1,5 @@
 from datetime import datetime
+from dataclasses import asdict
 from time import monotonic
 from uuid import uuid4
 
@@ -7,6 +8,9 @@ from sqlalchemy import func, insert, select, update
 from app.core.security import redact
 from app.models import Account, InspectionRecord, TaskRecord, utc_now
 from app.services.workspace import log
+from app.services.payment_reconciliation import PaymentReconciliation
+from app.services.subscription_engine import SubscriptionEngine
+from app.core.state_machine import WorkflowError
 from app.providers.inspection_provider import VerificationRequired
 
 
@@ -17,6 +21,7 @@ TERMINAL = ('SUCCESS', 'FAILED', 'CANCELLED', 'MANUAL_REVIEW', 'UNKNOWN',
 
 class TaskStore:
     def __init__(self, workspace):
+        self.workspace = workspace
         self.db = workspace.db
 
     def recover(self):
@@ -124,7 +129,7 @@ class TaskStore:
                 elif account.capcut_uid and inspection.account_uid and account.capcut_uid != inspection.account_uid:
                     status, detail = 'VERIFICATION_REQUIRED', 'ID tài khoản CapCut không khớp hồ sơ đã liên kết.'
                 else:
-                    if (inspection.checkout_read_status == 'ACCESS_DENIED' and
+                    if (inspection.checkout_read_status in {'ACCESS_DENIED', 'CHECKOUT_RESTRICTED'} and
                             inspection.checkout_reason == 'CAPCUT_ACCOUNT_SECURITY_RESTRICTION'):
                         account.checkout_access_status = 'RESTRICTED'
                         account.checkout_access_reason = inspection.checkout_reason
@@ -145,7 +150,25 @@ class TaskStore:
                         subscription_source=inspection.subscription_source,
                         subscription_state=inspection.subscription_state,
                         subscription_read_status=inspection.subscription_read_status,
-                        checkout_read_status=inspection.checkout_read_status, checkout_reason=inspection.checkout_reason))
+                        checkout_read_status=inspection.checkout_read_status, checkout_reason=inspection.checkout_reason,
+                        checkout_details=asdict(inspection.checkout_quote) if inspection.checkout_quote else None))
+                    if (inspection.identity_level == 'EXACT' and account.capcut_uid
+                            and account.capcut_uid == inspection.account_uid):
+                        reconciliation = PaymentReconciliation(self.workspace)
+                        for reference, receipt in inspection.billing_receipts:
+                            try:
+                                with session.begin_nested():
+                                    reconciliation.record_live_observation(session, account, reference, receipt)
+                            except WorkflowError:
+                                log(session, 'Thanh toán', 'Biên nhận CapCut mâu thuẫn với lịch sử. Cần đối soát thủ công.',
+                                    'WARNING', account_id=account.id, task_id=identifier)
+                    if inspection.subscription_observation is not None:
+                        try:
+                            with session.begin_nested():
+                                SubscriptionEngine(self.workspace).record_live_observation(session, account, inspection)
+                        except WorkflowError:
+                            log(session, 'Gói đăng ký', 'Quan sát gói mâu thuẫn với lịch sử đã lưu.',
+                                'WARNING', account_id=account.id, task_id=identifier)
                     account.session_state, account.session_checked_at = 'SESSION_VALID', utc_now()
             if account and not account.demo and status != 'SUCCESS':
                 reason = detail.split(' · ', 1)[0]

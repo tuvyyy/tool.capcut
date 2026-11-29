@@ -43,6 +43,7 @@ class CancellationTiming(StrEnum):
 class SubscriptionSource(StrEnum):
     SANDBOX_PROVIDER = 'SANDBOX_PROVIDER'
     USER_OBSERVED = 'USER_OBSERVED'
+    CAPCUT_LIVE = 'CAPCUT_LIVE'
 
 
 @dataclass(frozen=True)
@@ -121,24 +122,70 @@ class SubscriptionProvider(Protocol):
     def disable_renewal(self, subscription_id: str, reference: str) -> None: ...
 
 
-def parse_subscription_fields(values):
-    def iso_day(name):
-        try:
-            return date.fromisoformat(values[name])
-        except (KeyError, TypeError, ValueError):
-            return None
+def _iso_day(values, name):
+    try:
+        return date.fromisoformat(values[name])
+    except (KeyError, TypeError, ValueError):
+        return None
 
-    platform = values.get('purchase_platform')
-    cancellation = values.get('cancellation_status')
-    state = values.get('state')
+
+def parse_subscription_fields(values):
+    platform_labels = {'capcut web / pc': Platform.WEB, 'capcut web': Platform.WEB, 'capcut pc': Platform.WEB,
+                       'app store': Platform.APPLE, 'google play': Platform.GOOGLE}
+    platform = platform_labels.get(str(values.get('purchase_platform', '')).casefold(), 'UNKNOWN')
+    cancellation = str(values.get('cancellation_status', '')).strip().upper()
+    state = str(values.get('state', '')).strip().upper()
+
     return {
-        'started_on': iso_day('started_on'),
-        'expires_on': iso_day('expires_on'),
-        'renewal_on': iso_day('renewal_on'),
-        'purchase_platform': platform if platform in {p.value for p in Platform} else 'UNKNOWN',
+        'started_on': _iso_day(values, 'started_on'),
+        'expires_on': _iso_day(values, 'expires_on'),
+        'renewal_on': _iso_day(values, 'renewal_on'),
+        'purchase_platform': platform,
         'cancellation_status': cancellation if cancellation in {
             'ACTIVE', 'SCHEDULED', 'CANCELLED', 'EXPIRED'} else 'UNKNOWN',
         'subscription_source': str(values.get('source') or '')[:300],
         'subscription_state': state if state in ('NONE_ACTIVE', 'ACTIVE', 'EXPIRED') else 'UNKNOWN',
         'subscription_read_status': values.get('read_status', 'PARTIAL'),
     }
+
+
+def capcut_subscription_snapshot(email, plan, membership, values, fields, renewal):
+    if membership not in {'PRO', 'STANDARD', 'ULTRA', 'TEAMS'}:
+        return None
+    status = SubscriptionStatus(fields['subscription_state']) if fields['subscription_state'] in {
+        'ACTIVE', 'EXPIRED'} else SubscriptionStatus.UNKNOWN
+    cancellation = CancellationStatus.UNKNOWN
+    timing = CancellationTiming.UNKNOWN
+    effective = _iso_day(values, 'cancellation_on')
+    raw_cancel = str(values.get('cancellation_status', '')).strip().casefold()
+    if (raw_cancel in {'scheduled', 'cancels at period end', 'hủy cuối kỳ'} and renewal == 'OFF'
+            and status == SubscriptionStatus.ACTIVE and effective and effective == fields['expires_on']):
+        cancellation, timing = CancellationStatus.SCHEDULED, CancellationTiming.PERIOD_END
+    elif (raw_cancel in {'cancelled', 'canceled', 'cancelled immediately', 'canceled immediately', 'đã hủy', 'hủy ngay'}
+          and renewal == 'OFF' and effective and status == SubscriptionStatus.EXPIRED):
+        cancellation, status = CancellationStatus.EFFECTIVE, SubscriptionStatus.ENDED
+        if raw_cancel in {'cancelled immediately', 'canceled immediately', 'hủy ngay'}:
+            timing = CancellationTiming.IMMEDIATE
+    elif raw_cancel == 'active' and renewal == 'ON':
+        cancellation = CancellationStatus.NONE
+    refunded = {'refunded': True, 'đã hoàn tiền': True, 'not refunded': False}.get(
+        str(values.get('refund_status', '')).casefold())
+    # Platform describes the evidence source when the billing platform is not displayed.
+    purchase = fields['purchase_platform']
+    source = 'CapCut Web · ' + ('nền tảng mua chưa hiển thị' if purchase == 'UNKNOWN' else 'trang gói hiện tại')
+    identifier = values.get('subscription_id') or None
+    try:
+        identifier = billing_identifier(identifier)
+    except WorkflowError:
+        identifier = None
+    snapshot = SubscriptionSnapshot(email, Platform.WEB if purchase == 'UNKNOWN' else Platform(purchase),
+        plan if plan != 'Pro' else 'CapCut Pro', status, RenewalStatus(renewal), cancellation, source, utc_now(),
+        subscription_id=identifier, started_on=fields['started_on'], expires_on=fields['expires_on'],
+        renewal_on=fields['renewal_on'] if renewal == 'ON' else None,
+        cancellation_on=effective if cancellation in {CancellationStatus.SCHEDULED, CancellationStatus.EFFECTIVE} else None,
+        cancellation_timing=timing, refunded=refunded)
+    try:
+        return snapshot.checked()
+    except WorkflowError:
+        # Keep the AccountInspection when the billing display has contradictory dates.
+        return None

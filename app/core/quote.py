@@ -59,6 +59,35 @@ def inspection_amounts(observation):
 
 
 @dataclass(frozen=True)
+class LiveCheckoutQuote:
+    plan: str
+    total: int
+    currency: str
+    period: str
+    renewal: int | None = None
+    tax: int | None = None
+    fees: int | None = None
+    terms: str = ''
+    reference: str | None = None
+
+    def checked(self):
+        from app.core.security import safe_text
+        from app.providers.billing_receipt import billing_identifier
+
+        amounts = (self.total, *(value for value in (self.renewal, self.tax, self.fees) if value is not None))
+        limit = 1_000_000_000 if self.currency == VND else 9_999_999_999_999
+        if (self.plan != 'CapCut Pro' or currency_code(self.currency) != self.currency
+                or self.period not in {'WEEKLY', 'MONTHLY', 'YEARLY', 'FIXED'}
+                or any(type(amount) is not int or not 0 <= amount <= limit for amount in amounts)
+                or any(value is not None and value > self.total for value in (self.tax, self.fees))
+                or (self.tax or 0) + (self.fees or 0) > self.total):
+            raise WorkflowError('Báo giá cuối thiếu hoặc có trường không nhất quán.')
+        safe_text(self.terms, 300)
+        billing_identifier(self.reference)
+        return self
+
+
+@dataclass(frozen=True)
 class CheckoutQuote:
     session_id: str
     reference: str

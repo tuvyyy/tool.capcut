@@ -72,6 +72,16 @@ class SubscriptionEngine:
             if supported:
                 self._apply_platform_status(session, account, snapshot)
 
+    def record_live_observation(self, session, account, inspection):
+        snapshot = inspection.subscription_observation.checked()
+        if account.demo or inspection.session_status != 'VALID':
+            raise WorkflowError('Cần phiên CapCut Live hợp lệ.')
+        self._record(session, account, snapshot, SubscriptionSource.CAPCUT_LIVE)
+        if (inspection.identity_level == 'EXACT' and account.capcut_uid and inspection.account_uid == account.capcut_uid
+                and inspection.purchase_platform == snapshot.platform and snapshot.platform == account.platform
+                and snapshot.plan == account.plan and self._matches_paid_subscription(session, account, snapshot.subscription_id)):
+            self._apply_platform_status(session, account, snapshot)
+
     @staticmethod
     def _matches_paid_subscription(session, account, subscription_id):
         linked = session.scalar(select(ReceiptRecord.subscription_id).join(Payment).where(

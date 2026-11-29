@@ -80,6 +80,11 @@ def _receipt_source_missing(db):
     return bool(columns) and 'source' not in columns
 
 
+def _checkout_details_missing(db):
+    columns = {field[1] for field in db.execute('PRAGMA table_info(account_inspections)')}
+    return bool(columns) and 'checkout_details' not in columns
+
+
 @contextmanager
 def connection(path, readonly=False):
     path = Path(path).resolve()
@@ -127,13 +132,13 @@ def migrate_schema(path):
     with connection(path, True) as db:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").fetchone()
-        add_receipt_source = _receipt_source_missing(db)
+        needs_additions = _receipt_source_missing(db) or _checkout_details_missing(db)
     if version > SCHEMA_VERSION:
         raise WorkflowError('Cơ sở dữ liệu do phiên bản AccRe mới hơn tạo.')
-    if version == SCHEMA_VERSION and not add_receipt_source:
+    if version == SCHEMA_VERSION and not needs_additions:
         return
     if legacy:
-        title = f'before-schema-v{max(2, version + 1)}' if version < SCHEMA_VERSION else 'before-receipt-source'
+        title = f'before-schema-v{max(2, version + 1)}' if version < SCHEMA_VERSION else 'before-live-checkout-columns'
         backup(path, _new_backup(path, title))
     with connection(path) as db, db:
         db.execute('BEGIN IMMEDIATE')
@@ -182,6 +187,8 @@ def migrate_schema(path):
                           AND cancel_evidence != '' AND expires_on IS NOT NULL AND renewal_status='UNVERIFIED'""")
         if _receipt_source_missing(db):
             db.execute("ALTER TABLE billing_receipts ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'LEGACY_UNKNOWN'")
+        if _checkout_details_missing(db):
+            db.execute('ALTER TABLE account_inspections ADD COLUMN checkout_details JSON')
         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 
 
@@ -289,7 +296,7 @@ def restore(database, candidate):
         if version not in range(2, SCHEMA_VERSION + 1) or marker is None or _mode(source) != marker:
             raise WorkflowError('Bản sao cần cùng phạm vi, nguồn dữ liệu và phiên bản schema được hỗ trợ.')
         tables = {name for name, in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        needs_billing = not tables.issuperset(BILLING_TABLES) or _receipt_source_missing(source)
+        needs_billing = not tables.issuperset(BILLING_TABLES) or _receipt_source_missing(source) or _checkout_details_missing(source)
     if version < SCHEMA_VERSION or needs_billing:
         from app.database import Database
 

@@ -147,37 +147,91 @@ CAPCUT_MODAL_SNAPSHOT = """() => {
 }"""
 
 
-SUBSCRIPTION_SNAPSHOT = """root => {
+LABELED_FIELDS = """(root, labels) => {
     const visible = el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
         [...el.getClientRects()].some(r => r.width > 0 && r.height > 0);
-    const labels = {
-        'start date': 'started_on', 'ngày bắt đầu': 'started_on',
-        'expiration date': 'expires_on', 'expiry date': 'expires_on', 'ngày hết hạn': 'expires_on',
-        'next renewal date': 'renewal_on', 'ngày gia hạn tiếp theo': 'renewal_on',
-        'auto-renewal': 'renewal_status', 'tự động gia hạn': 'renewal_status',
-        'purchase platform': 'purchase_platform', 'nền tảng mua': 'purchase_platform',
-        'cancellation status': 'cancellation_status', 'trạng thái hủy': 'cancellation_status'
-    };
     const observations = {};
     for (const label of root.querySelectorAll('dt, tr > th:first-child, tr > td:first-child')) {
         const key = labels[(label.innerText || '').trim().toLowerCase()];
         const value = label.nextElementSibling;
         if (key && value && visible(label) && visible(value)) {
-            (observations[key] ||= []).push(value.innerText.trim());
+            const text = value.innerText.trim();
+            const time = value.querySelector('time[datetime]');
+            if (text && text.length <= 300) (observations[key] ||= []).push(time?.dateTime || text);
         }
     }
     return Object.fromEntries(Object.entries(observations).filter(([, v]) => v.length === 1)
         .map(([k, v]) => [k, v[0]]));
 }"""
+SUBSCRIPTION_LABELS = {
+    'start date': 'started_on', 'ngày bắt đầu': 'started_on',
+    'expiration date': 'expires_on', 'expiry date': 'expires_on', 'ngày hết hạn': 'expires_on',
+    'next renewal date': 'renewal_on', 'ngày gia hạn tiếp theo': 'renewal_on',
+    'auto-renewal': 'renewal_status', 'tự động gia hạn': 'renewal_status',
+    'purchase platform': 'purchase_platform', 'nền tảng mua': 'purchase_platform',
+    'subscription status': 'state', 'trạng thái gói': 'state',
+    'subscription id': 'subscription_id', 'mã gói đăng ký': 'subscription_id',
+    'cancellation status': 'cancellation_status', 'trạng thái hủy': 'cancellation_status',
+    'cancellation effective date': 'cancellation_on', 'ngày hủy có hiệu lực': 'cancellation_on',
+    'refund status': 'refund_status', 'trạng thái hoàn tiền': 'refund_status',
+}
+CHECKOUT_LABELS = {
+    'total due today': 'total', 'amount due today': 'total', 'total to pay': 'total',
+    'tổng thanh toán hôm nay': 'total', 'tổng tiền phải trả': 'total',
+    'plan': 'plan', 'subscription plan': 'plan', 'gói đăng ký': 'plan',
+    'billing cycle': 'period', 'billing period': 'period', 'chu kỳ thanh toán': 'period',
+    'currency': 'currency', 'tiền tệ': 'currency', 'renewal price': 'renewal', 'giá gia hạn': 'renewal',
+    'tax': 'tax', 'thuế': 'tax', 'fees': 'fees', 'phụ phí': 'fees',
+    'renewal terms': 'terms', 'điều khoản gia hạn': 'terms',
+    'checkout reference': 'reference', 'mã tham chiếu checkout': 'reference',
+}
+RECEIPT_LABELS = {
+    'transaction id': 'transaction_id', 'mã giao dịch': 'transaction_id',
+    'invoice number': 'invoice_id', 'mã hóa đơn': 'invoice_id',
+    'checkout reference': 'reference', 'mã tham chiếu checkout': 'reference',
+    'subscription id': 'subscription_id', 'mã gói đăng ký': 'subscription_id',
+    'plan': 'plan', 'subscription plan': 'plan', 'gói đăng ký': 'plan',
+    'payment status': 'status', 'trạng thái thanh toán': 'status',
+    'transaction time': 'transaction_at', 'thời điểm giao dịch': 'transaction_at',
+    'total paid': 'total', 'tổng đã thanh toán': 'total', 'currency': 'currency', 'tiền tệ': 'currency',
+}
 
 
 def read_subscription_dom(root):
     """The caller supplies the current subscription panel, excluding offered plans."""
-    values = root.evaluate(SUBSCRIPTION_SNAPSHOT)
+    values = root.evaluate(LABELED_FIELDS, SUBSCRIPTION_LABELS)
     renewal = {'on': 'ON', 'off': 'OFF', 'đang bật': 'ON', 'đã tắt': 'OFF'}
     values['renewal_status'] = renewal.get(str(values.get('renewal_status', '')).casefold(), 'UNKNOWN')
     values['source'] = 'CapCut current subscription DOM'
     return values
+
+
+def billing_history_link(page):
+    link = page.get_by_role('link', name=re.compile(r'^(payment history|transaction history|invoices|lịch sử thanh toán|hóa đơn)$', re.I))
+    if link.count() != 1 or not link.is_visible():
+        return None
+    url = link.evaluate('(link) => link.href')
+    return url if origin(url) == origin(page.url) and url != page.url else None
+
+
+def read_billing_history(page, url, timeout_ms, checkpoint):
+    if checkpoint:
+        checkpoint()
+    tab = page.context.new_page()
+    try:
+        response = tab.goto(url, wait_until='domcontentloaded', timeout=timeout_ms)
+        if not response or response.status != 200 or origin(tab.url) != origin(page.url):
+            return []
+        if tab.evaluate(CAPCUT_STATE_PROBE).get('verification'):
+            return []
+        cards = tab.get_by_role('region').or_(tab.get_by_role('article')).filter(has=tab.get_by_role(
+            'heading', name=re.compile(r'^(invoice|payment receipt|hóa đơn|biên nhận thanh toán)$', re.I)))
+        rows = [card.evaluate(LABELED_FIELDS, RECEIPT_LABELS) for card in cards.all()[:25] if card.is_visible()]
+        return [row for row in rows if row]
+    except Error:
+        return []
+    finally:
+        tab.close()
 
 
 def empty_steps():
@@ -499,10 +553,12 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
                           steps=steps, **details)
     steps["IDENTITY_VERIFIED"] = "OK"
 
+    exact_billing_identity = match_type == 'EXACT' and bool(details.get('account_uid'))
+    history_url = billing_history_link(page) if exact_billing_identity and not inspect_checkout else None
     if checkpoint:
         checkpoint()
     # Read membership from menu signal, then open read-only Subscription modal to verify Current plan & prices
-    menu_tier = "FREE" if menu.get("not_vip") else None
+    menu_tier = "FREE" if menu.get("not_vip") else "PRO" if menu.get("vip") else None
     modal_data = None
     modal_error = None
     steps["MEMBERSHIP_READ"] = "RUNNING"
@@ -531,8 +587,8 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     if current_plan and current_plan.get("title"):
         plan_label = current_plan["title"]
         tier = LABELS.get(plan_label.casefold())
-    elif menu_tier == "FREE":
-        plan_label = "Free"
+    elif menu_tier:
+        plan_label = "Free" if menu_tier == "FREE" else "Pro"
 
     # A Free menu badge alone does not establish subscription absence. Require
     # the account's explicit Current plan card in this Web management surface.
@@ -595,13 +651,15 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     if current_details.count() == 1 and current_details.is_visible():
         details['subscription'].update(read_subscription_dom(current_details))
 
+    if exact_billing_identity and not inspect_checkout and (not remaining_ms or remaining_ms() > 6_000):
+        history_url = history_url or billing_history_link(page)
+        if history_url:
+            details['billing_receipts'] = read_billing_history(page, history_url, budget(5_000), checkpoint)
+
     if inspect_checkout:
-        uid = details.get("account_uid")
-        trusted = bool(uid) and ((expected_uid and uid == expected_uid) or
-                                (not expected_uid and match_type == "EXACT"))
-        if trusted:
+        if exact_billing_identity:
             try:
-                details["checkout"] = read_capcut_checkout(page, timeout_ms, checkpoint=checkpoint)
+                details["checkout"] = read_capcut_checkout(page, budget(8_000), checkpoint=checkpoint)
             except Error:
                 details["checkout"] = {"status": "FAILED", "scope": "UNKNOWN",
                                        "reason": "CHECKOUT_DOM_READ_FAILED"}
@@ -676,6 +734,10 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
     navigation_status = []
     initial_origin = origin(page.url)
     entry_clicked = False
+    heading = page.get_by_role('heading', name=re.compile(r'^(checkout|order summary|payment summary|thanh toán|tóm tắt đơn hàng)$', re.I))
+    summary = page.get_by_role('dialog').or_(page.get_by_role('region')).filter(has=heading)
+    if any(candidate.is_visible() for candidate in summary.all()):
+        return {"status": "PARTIAL", "scope": "UNKNOWN", "reason": "CHECKOUT_ALREADY_VISIBLE"}
 
     def document_response(response):
         if (response.request.resource_type == 'document' and response.frame == page.main_frame):
@@ -700,7 +762,9 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
         entry_clicked = True
         signals = _wait_cancellable(
             page, f"() => {{ const s = ({CHECKOUT_GUARD})(); return "
-            "(s.security || s.captcha || s.login || s.mfa || s.otp) ? s : false; }",
+            "(s.security || s.captcha || s.login || s.mfa || s.otp || "
+            "[...document.querySelectorAll('h1,h2,h3,[role=heading]')].some(e => e.checkVisibility() && "
+            "/^(checkout|order summary|payment summary|thanh toán|tóm tắt đơn hàng)$/i.test(e.innerText.trim()))) ? s : false; }",
             min(timeout_ms, 5_000), checkpoint=checkpoint,
         )
     except Error as error:
@@ -723,9 +787,16 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
     if denied:
         return denied
     blocked = guarded_result(signals)
-    return blocked or {"status": "PARTIAL", "scope": "UNKNOWN",
-                       "reason": "CHECKOUT_ORIGIN_CHANGED" if origin(page.url) != initial_origin
-                       else "FINAL_CHECKOUT_SOURCE_NOT_VERIFIED"}
+    if blocked:
+        return blocked
+    if origin(page.url) != initial_origin:
+        return {"status": "PARTIAL", "scope": "UNKNOWN", "reason": "CHECKOUT_ORIGIN_CHANGED"}
+    if summary.count() == 1 and summary.is_visible():
+        fields = summary.evaluate(LABELED_FIELDS, CHECKOUT_LABELS)
+        if fields.get('total') and fields.get('plan') and fields.get('period'):
+            return {"status": "CANDIDATE", "scope": "UNKNOWN", "fields": fields}
+        return {"status": "PRICE_UNKNOWN", "scope": "UNKNOWN", "reason": "CHECKOUT_FIELDS_MISSING"}
+    return {"status": "PARTIAL", "scope": "UNKNOWN", "reason": "FINAL_CHECKOUT_SOURCE_NOT_VERIFIED"}
 
 
 def read_account(page, url, selectors, expected_identity, timeout_ms):

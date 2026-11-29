@@ -13,10 +13,12 @@ from app.database.storage import SCHEMA_VERSION, backup, connection, open_scopes
 from app.models import utc_now
 from app.providers.base_provider import Offer, OfferOrigin
 from app.providers.billing_receipt import ReceiptSource, parse_receipt
+from app.providers.capcut_live_provider import map_checker_output
 from app.providers.subscription_provider import (CancellationStatus, CancellationTiming, RenewalStatus,
                                                  SubscriptionSnapshot, SubscriptionStatus)
 from app.services.payment_reconciliation import PaymentReconciliation
 from app.services.subscription_engine import SubscriptionEngine
+from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 
 
@@ -41,7 +43,7 @@ class BillingEvidenceTests(unittest.TestCase):
                       status='PAID', evidence='Mã hóa đơn đã đối chiếu')
         return json.dumps(values | changes)
 
-    def reserve(self):
+    def prepare_offer(self):
         self.workspace.save_settings(300000, 300000, 100000, 5, 1, 7, 'Light')
         self.workspace.observe_offer_check(self.first.id, OfferCheckStatus.NEEDS_MANUAL_REVIEW)
         offer = Offer(OfferState.OFFER_AVAILABLE, 'CapCut Pro', Platform.WEB, 90000, 22000, 90000,
@@ -49,9 +51,54 @@ class BillingEvidenceTests(unittest.TestCase):
         self.workspace.apply_offer(self.first.id, offer, OfferOrigin.ASSISTED, self.first.email,
                                    finding=OfferCheckStatus.OFFER_FOUND, renewal_managed=True,
                                    verify_identity=lambda _: None)
-        current = self.workspace.account(self.first.id)
+        return self.workspace.account(self.first.id)
+
+    def reserve(self):
+        current = self.prepare_offer()
         return self.workspace.begin_assisted_payment(current.id, current.email, True, 22000, 90000, current.offer_revision,
                                                      verify_identity=lambda _: None)
+
+    def test_observed_checkout_reserves_exact_total_and_reconciles_matching_invoice(self):
+        account = self.prepare_offer()
+        store = TaskStore(self.workspace)
+        baseline = dict(status='OK', authenticated=True, identity_match_type='EXACT', identity=account.email,
+                        account_uid='uid_fixture', tier='FREE', plan_label='Free')
+
+        def save(kind, **data):
+            task_id, _, _ = store.prepare([account.id], kind)[0]
+            inspection = map_checker_output(self.workspace.account(account.id), baseline | data)
+            self.assertEqual(store.finished(task_id, account.id, 'test', 'SUCCESS', 'fixture', inspection), 'SUCCESS')
+            return self.workspace.latest_inspections()[account.id]
+
+        fields = dict(total='23000 VND', currency='VND', renewal='90000 VND', tax='1000 VND',
+                      plan='Pro', period='Monthly', reference='checkout-fixture')
+        checkout = dict(status='CANDIDATE', fields=fields)
+        unknown = save('CHECK_CHECKOUT', checkout=checkout | {'fields': fields | {'total': '23000 VND or 25000 VND'}})
+        self.assertEqual((unknown.price_scope, unknown.checkout_read_status), ('UNKNOWN', 'PRICE_UNKNOWN'))
+        verified = save('CHECK_CHECKOUT', checkout=checkout)
+        self.assertEqual((verified.price_scope, verified.purchase_price, verified.checkout_details['tax']),
+                         ('CHECKOUT_FINAL', 23000, 1000))
+        with self.assertRaises(WorkflowError):
+            self.workspace.begin_assisted_payment(account.id, account.email, True, 22000, 90000,
+                account.offer_revision, verify_identity=lambda _: None, checkout_inspection_id=verified.id)
+        payment = self.workspace.begin_assisted_payment(account.id, account.email, True, 23000, 90000,
+            account.offer_revision, verify_identity=lambda _: None, checkout_inspection_id=verified.id)
+        self.assertEqual((payment.amount, payment.status), (23000, 'PROCESSING'))
+        receipt = dict(plan='Pro', status='Paid', total='23000 VND', transaction_id='accre-txn',
+                       invoice_id='accre-invoice', subscription_id='capcut-contract',
+                       transaction_at=utc_now().isoformat() + 'Z', reference='checkout-fixture')
+        save('CHECK_OFFER', billing_receipts=[receipt | {'total': '24000 VND'}])
+        self.assertEqual(self.workspace.dashboard(False)['held'], 23000)
+        save('CHECK_OFFER', billing_receipts=[receipt])
+        self.assertEqual(self.workspace.account(account.id).state, State.PAID)
+        self.assertEqual(self.payments.history(account.id)[0].source, ReceiptSource.PROVIDER_VERIFIED)
+        day, expiry = local_day(), local_day() + timedelta(days=19)
+        save('CHECK_OFFER', tier='PRO', plan_label='Pro', subscription=dict(
+            state='ACTIVE', renewal_status='OFF', started_on=day.isoformat(), expires_on=expiry.isoformat(),
+            cancellation_status='SCHEDULED', cancellation_on=expiry.isoformat(), purchase_platform='CapCut Web',
+            subscription_id='capcut-contract'))
+        self.assertEqual(self.workspace.account(account.id).state, State.CANCEL_VERIFIED)
+        self.assertEqual(self.subscriptions.history(account.id)[0].source, 'CAPCUT_LIVE')
 
     def test_import_requires_confirmation_and_rejects_sensitive_or_ambiguous_data(self):
         receipt = parse_receipt(self.fixture())

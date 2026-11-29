@@ -33,7 +33,9 @@ def read_live_subscription(window, account):
         raise WorkflowError('Đợi thao tác hiện tại hoàn tất.')
     if window.tasks.start(window.workspace, [account.id], 'CHECK_OFFER', 1,
                           window.workspace.settings().timeout_seconds):
-        window.notice('Đang đọc subscription và gói hiện tại từ CapCut.')
+        window.notice('Đang đọc gói và lịch sử thanh toán hiển thị trên CapCut.')
+        return True
+    raise WorkflowError('Chờ tác vụ hiện tại hoàn tất rồi đọc lại gói.')
 
 
 def inspect_stripe_test(window, item, action):
@@ -112,6 +114,12 @@ def observe_platform_subscription(window, account):
         dialog.fields.addRow(title, control)
     dialog.fields.addRow(button('Mở trang quản lý gói', lambda: window.run(
         lambda: open_subscription(window, account, platform.currentData()))))
+    if not account.demo:
+        def read_from_capcut():
+            if window.run(lambda: read_live_subscription(window, account)):
+                dialog.reject()
+
+        dialog.fields.addRow(button('Đọc lại gói từ CapCut', read_from_capcut))
     dialog.fields.addRow(checked)
 
     def toggle(*_):

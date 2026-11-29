@@ -1,15 +1,17 @@
 """Read-only InspectionProvider adapter reusing tools.background_account_checker."""
 
 import re
+import json
 from time import monotonic
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout, sync_playwright
 
 from app.core.price_parser import parse_prices
-from app.core.quote import currency_code, parse_quote_price
+from app.core.quote import VND, LiveCheckoutQuote, currency_code, parse_quote_price
 from app.core.state_machine import Platform, WorkflowError
-from app.providers.subscription_provider import parse_subscription_fields
+from app.providers.billing_receipt import billing_identifier, parse_receipt
+from app.providers.subscription_provider import capcut_subscription_snapshot, parse_subscription_fields
 from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
 from app.services.auth_engine import AuthenticationEngine
 from app.services.browser import ACTIVE as BROWSER_ACTIVE, Browser
@@ -28,6 +30,7 @@ from tools.background_account_checker import (
 PROFILE_KEY_RE = re.compile(r'(account-\d+|profile-[a-f0-9]{32})')
 MODAL_SOURCE_LABEL = 'CapCut Web (Edge headless chỉ đọc · giá hiển thị modal, chưa phải checkout cuối)'
 ACCOUNT_SOURCE_LABEL = 'CapCut Web (Edge headless chỉ đọc · trạng thái tài khoản)'
+CHECKOUT_SOURCE_LABEL = 'CapCut Web (báo giá cuối từ tóm tắt thanh toán)'
 
 
 def parse_dom_money(raw_text, fallback_currency=None):
@@ -63,6 +66,71 @@ def parse_dom_period(billing_cycle, active_tab=None, terms=None):
     if '/week' in combined or 'weekly' in combined or 'per week' in combined:
         return 'WEEKLY'
     return None
+
+
+def _checkout_quote(raw):
+    fields = raw.get('fields') or {}
+    declared = currency_code(fields['currency']) if fields.get('currency') else None
+    total, currency = _labelled_money(fields.get('total'), declared)
+    if declared is not None and currency != declared:
+        raise WorkflowError('Tiền tệ checkout không nhất quán.')
+    extra = {}
+    for name in ('renewal', 'tax', 'fees'):
+        if fields.get(name):
+            amount, observed_currency = _labelled_money(fields[name], currency)
+            if amount is None or observed_currency != currency:
+                raise WorkflowError('Chi tiết giá checkout không nhất quán.')
+            extra[name] = amount
+    plan = fields.get('plan', '').strip()
+    if plan.casefold() in {'pro', 'capcut pro'}:
+        plan = 'CapCut Pro'
+    period = parse_dom_period(fields.get('period')) or {
+        'hàng tháng': 'MONTHLY', 'hàng năm': 'YEARLY', 'hàng tuần': 'WEEKLY', 'trả một lần': 'FIXED'
+    }.get(fields.get('period', '').strip().casefold())
+    return LiveCheckoutQuote(plan, total, currency, period, terms=fields.get('terms', ''),
+                             reference=billing_identifier(fields.get('reference')), **extra).checked()
+
+
+def _labelled_money(value, declared):
+    if not value:
+        return None, declared
+    text = value.replace('\xa0', ' ').replace('\u202f', ' ').strip()
+    if declared and re.fullmatch(r'[0-9]+(?:[.,][0-9]{1,3})?', text):
+        return parse_quote_price(text, declared), declared
+    candidates = parse_prices([text])
+    if len(candidates) != 1 or candidates[0].printed != text:
+        return None, declared
+    return parse_dom_money(text, declared)
+
+
+def _billing_receipts(rows, account):
+    receipts = []
+    for row in rows:
+        try:
+            declared = currency_code(row['currency']) if row.get('currency') else None
+            amount, currency = _labelled_money(row.get('total'), declared)
+            if amount is None or (declared and declared != currency):
+                continue
+            # DOM quotes use thousandths for foreign currency. This ledger path
+            # only records VND until a verified source supplies native minor units.
+            if currency != VND:
+                continue
+            plan = row.get('plan', '')
+            if plan.casefold() in {'pro', 'capcut pro'}:
+                plan = 'CapCut Pro'
+            status = {'paid': 'PAID', 'đã thanh toán': 'PAID', 'refunded': 'REFUNDED',
+                      'đã hoàn tiền': 'REFUNDED'}.get(row.get('status', '').casefold())
+            if status is None:
+                continue
+            receipt = parse_receipt(json.dumps(dict(
+                account_email=account.email, platform=Platform.WEB, provider='CapCut Web', plan=plan,
+                status=status, amount_minor=amount, currency=currency, transaction_at=row.get('transaction_at'),
+                transaction_id=row.get('transaction_id'), invoice_id=row.get('invoice_id'),
+                subscription_id=row.get('subscription_id'), evidence='Biên nhận hiển thị trong lịch sử thanh toán CapCut Web.')))
+            receipts.append((billing_identifier(row.get('reference')), receipt))
+        except WorkflowError:
+            continue
+    return tuple(receipts)
 
 
 def map_checker_output(account, raw):
@@ -133,7 +201,11 @@ def map_checker_output(account, raw):
     elif raw.get('promotion') == 'ABSENT':
         promotion = 'ABSENT'
 
-    subscription = parse_subscription_fields(raw.get('subscription') or {})
+    subscription_raw = raw.get('subscription') or {}
+    subscription = parse_subscription_fields(subscription_raw)
+    renewal_status = subscription_raw.get('renewal_status', 'UNKNOWN')
+    observation = capcut_subscription_snapshot(account.email, plan_label, membership, subscription_raw, subscription,
+                                               renewal_status if renewal_status in {'ON', 'OFF'} else 'UNKNOWN')
     completeness = 'COMPLETE' if (
         raw.get('status') == 'OK' and membership != 'UNKNOWN' and identity_level == 'EXACT'
         and promotion != 'UNKNOWN' and renewal_price is not None
@@ -143,6 +215,20 @@ def map_checker_output(account, raw):
     observed_uid = str(raw.get('account_uid') or '').strip()
     expected_uid = str(getattr(account, 'capcut_uid', '') or '').strip()
     source = MODAL_SOURCE_LABEL if price_scope == 'MODAL_DISPLAY' else ACCOUNT_SOURCE_LABEL
+    checkout = raw.get('checkout') or {}
+    checkout_status, checkout_reason = checkout.get('status', 'NOT_RUN'), checkout.get('reason', '')
+    quote = None
+    if checkout_status == 'CANDIDATE':
+        try:
+            if identity_level != 'EXACT' or not observed_uid:
+                raise WorkflowError('Chưa xác minh đủ danh tính cho checkout.')
+            quote = _checkout_quote(checkout)
+        except WorkflowError:
+            checkout_status, checkout_reason = 'PRICE_UNKNOWN', 'CHECKOUT_FIELDS_UNVERIFIED'
+        else:
+            checkout_status, price_scope, source = 'PASS', 'CHECKOUT_FINAL', CHECKOUT_SOURCE_LABEL
+            purchase_int, renewal_price, currency, period = quote.total, quote.renewal, quote.currency, quote.period
+            original_price = offer_price = None
 
     inspection = AccountInspection(
         email=account.email,
@@ -156,17 +242,18 @@ def map_checker_output(account, raw):
         original_price=original_price,
         offer_price=offer_price,
         renewal_price=renewal_price,
-        renewal_status=(raw.get('subscription') or {}).get('renewal_status', 'UNKNOWN'),
+        renewal_status=renewal_status,
         session_status='VALID' if raw.get('authenticated') else 'UNKNOWN',
         identity_level=identity_level,
         observed_identity=str(raw.get('identity') or ''),
         observed_name=str(raw.get('display_name') or ''),
         account_uid=observed_uid,
         price_scope=price_scope,
-        terms=str(prices.get('terms') or ''),
+        terms=quote.terms if quote else str(prices.get('terms') or ''),
         purchase_price=purchase_int, completeness=completeness, **subscription,
-        checkout_read_status=(raw.get('checkout') or {}).get('status', 'NOT_RUN'),
-        checkout_reason=(raw.get('checkout') or {}).get('reason', ''),
+        checkout_read_status=checkout_status, checkout_reason=checkout_reason,
+        checkout_quote=quote, subscription_observation=observation,
+        billing_receipts=_billing_receipts(raw.get('billing_receipts') or (), account) if identity_level == 'EXACT' else (),
         read_detail=('MODAL_READ_FAILED' if raw.get('price_error') else
                      'MODAL_PRICE_NOT_VISIBLE' if not raw.get('price_source') else ''),
     )

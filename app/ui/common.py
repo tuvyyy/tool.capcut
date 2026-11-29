@@ -46,6 +46,7 @@ STATE_LABELS = {
     'VALID': 'Phiên hợp lệ', 'NEEDS_LOGIN': 'Chưa đăng nhập', 'ACCESS_DENIED': 'Bị từ chối truy cập',
     'EXACT': 'EXACT (đầy đủ)', 'MASKED_EMAIL': 'MASKED_EMAIL (chỉ đọc)', 'MISMATCH': 'MISMATCH (không khớp)',
     'MODAL_DISPLAY': 'Giá modal (chưa phải checkout)', 'CHECKOUT_FINAL': 'Giá cuối checkout',
+    'PRICE_UNKNOWN': 'Chưa xác minh giá cuối', 'CHECKOUT_RESTRICTED': 'Checkout bị hạn chế',
 }
 
 OFFER_ACTIONS = {

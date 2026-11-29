@@ -5,13 +5,14 @@ from dataclasses import asdict, replace
 from sqlalchemy import or_, select
 
 from app.core.quote import VND
-from app.core.state_machine import WorkflowError
+from app.core.state_machine import Platform, WorkflowError
 from app.models import Account, Payment, ReceiptRecord
 from app.providers.base_provider import PaymentResult
-from app.providers.billing_receipt import ReceiptSource
+from app.providers.billing_receipt import ReceiptSource, billing_identifier
 
 
 UNRESOLVED_PAYMENTS = {'PROCESSING', 'UNKNOWN'}
+LIVE_CHECKOUT_PREFIX = 'capcut:'
 RECEIPT_TRANSITIONS = {
     'UNKNOWN': {'PENDING', 'PAID', 'FAILED', 'REFUNDED'},
     'PENDING': {'PAID', 'FAILED', 'REFUNDED'},
@@ -78,7 +79,8 @@ class PaymentReconciliation:
             payment = session.get(Payment, payment_id) if payment_id is not None else None
             if payment_id is not None:
                 if (payment is None or payment.account_id != account.id or payment.demo
-                        or payment.status not in UNRESOLVED_PAYMENTS | {'PAID'} or payment.checkout_session_id
+                        or payment.status not in UNRESOLVED_PAYMENTS | {'PAID'}
+                        or (payment.checkout_session_id and not payment.checkout_session_id.startswith(LIVE_CHECKOUT_PREFIX))
                         or payment.started_at is None or receipt.transaction_at < payment.started_at.replace(microsecond=0)
                         or receipt.platform != account.platform or receipt.plan != account.plan
                         or receipt.currency != VND or receipt.amount_minor != payment.amount):
@@ -95,6 +97,29 @@ class PaymentReconciliation:
                 self.workspace._apply_payment_result(session, payment, account,
                     PaymentResult('PAID', receipt.evidence, receipt.amount_minor), account.email)
             return record
+
+    def record_live_observation(self, session, account, checkout_reference, receipt):
+        receipt.checked()
+        if (account.demo or receipt.provider != 'CapCut Web' or receipt.platform != Platform.WEB
+                or receipt.account_email != account.email or receipt.transaction_at is None):
+            raise WorkflowError('Biên nhận không khớp nguồn CapCut Web.')
+        payment = None
+        if checkout_reference:
+            identifier = LIVE_CHECKOUT_PREFIX + billing_identifier(checkout_reference)
+            payment = session.scalar(select(Payment).where(Payment.checkout_session_id == identifier))
+            if payment and (payment.account_id != account.id or payment.demo
+                            or payment.status not in UNRESOLVED_PAYMENTS | {'PAID'} or not payment.started_at
+                            or receipt.transaction_at < payment.started_at.replace(microsecond=0)
+                            or receipt.plan != account.plan or receipt.platform != account.platform
+                            or receipt.currency != VND or receipt.amount_minor != payment.amount
+                            or (payment.status == 'PAID' and payment.actual_amount != receipt.amount_minor)):
+                raise WorkflowError('Biên nhận có tham chiếu mâu thuẫn với khoản giữ.')
+        record = record_receipt(session, account, receipt, payment.id if payment else None,
+                                source=ReceiptSource.PROVIDER_VERIFIED)
+        if payment and receipt.status == 'PAID' and payment.status in UNRESOLVED_PAYMENTS:
+            self.workspace._apply_payment_result(session, payment, account,
+                PaymentResult('PAID', receipt.evidence, receipt.amount_minor), account.email)
+        return record
 
     def history(self, account_id):
         with self.workspace.db.read() as session:
