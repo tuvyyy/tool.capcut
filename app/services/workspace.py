@@ -51,6 +51,11 @@ class Workspace:
         with self.db.read() as session:
             return get(session, Account, identifier)
 
+    def account_by_email(self, email):
+        normalized = normalize_email(email)
+        with self.db.read() as session:
+            return session.scalars(select(Account).where(Account.email == normalized)).first()
+
     def account_emails(self):
         with self.db.read() as session:
             return dict(session.execute(select(Account.email, Account.archived)).all())
@@ -179,6 +184,9 @@ class Workspace:
                     raw_email, raw_notes, *extra = row
                     email, notes = normalize_email(raw_email), safe_text(raw_notes)
                     tags = safe_text(extra[0], 160) if extra else ''
+                    auth_method = extra[1] if len(extra) > 1 and extra[1] else 'AUTO'
+                    if auth_method not in {'AUTO', 'EMAIL_PASSWORD', 'OWNER_INTERACTIVE'}:
+                        raise WorkflowError('Phương thức xác thực không hợp lệ.')
                     if demo != email.endswith('@demo.example'):
                         raise WorkflowError('Miền demo.example dành cho dữ liệu mẫu.')
                 except WorkflowError:
@@ -187,7 +195,8 @@ class Workspace:
                 if email in existing:
                     duplicates += 1
                     continue
-                records.append(dict(email=email, notes=notes, tags=tags, demo=demo))
+                records.append(dict(email=email, notes=notes, tags=tags, demo=demo,
+                                    auth_method='AUTO' if demo else auth_method))
                 existing.add(email)
                 added += 1
             if records:

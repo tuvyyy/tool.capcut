@@ -149,14 +149,15 @@ class TaskStore:
             if account and not account.demo and status != 'SUCCESS':
                 reason = detail.split(' · ', 1)[0]
                 states = {'PROFILE_NOT_CREATED': 'PROFILE_NOT_CREATED', 'NEEDS_LOGIN': 'NOT_AUTHENTICATED',
-                          'NO_AUTH_SOURCE': 'NOT_AUTHENTICATED', 'INVALID_CREDENTIALS': 'NOT_AUTHENTICATED',
+                          'NO_AUTH_SOURCE': 'NO_AUTH_SOURCE', 'INVALID_CREDENTIALS': 'INVALID_CREDENTIALS',
                           'PROFILE_BUSY': 'PROFILE_BUSY', 'SECURITY': 'IDENTITY_MISMATCH',
-                          'CAPTCHA': 'VERIFICATION_REQUIRED', 'MFA': 'VERIFICATION_REQUIRED',
-                          'OTP_REQUIRED': 'VERIFICATION_REQUIRED',
+                          'CAPTCHA': 'VERIFICATION_REQUIRED', 'MFA': 'OTP_REQUIRED',
+                          'OTP_REQUIRED': 'OTP_REQUIRED',
                           'HTTP_403': 'ACCESS_RESTRICTED', 'HTTP_429': 'ACCESS_RESTRICTED',
                           'ACCESS_DENIED': 'ACCESS_RESTRICTED', 'EXPIRED': 'SESSION_EXPIRED'}
                 if reason != 'CHECKOUT_RESTRICTED':
-                    account.session_state = states.get(reason, 'SESSION_UNKNOWN')
+                    fallback = 'TECHNICAL_ERROR' if status == 'FAILED' else 'SESSION_UNKNOWN'
+                    account.session_state = states.get(reason, fallback)
                     account.session_checked_at = utc_now()
             if status == 'SUCCESS' and inspection is not None:
                 task.stage, task.stage_elapsed_ms = 'DATA_SAVED', int((monotonic() - save_started) * 1000)

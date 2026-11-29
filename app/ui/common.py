@@ -13,6 +13,8 @@ from app.core.state_machine import OfferState, State, VERIFIED_CANCELLATION, Wor
 STATE_LABELS = {
     'SETUP_SESSION': 'Thiết lập phiên', 'PROFILE_NOT_CREATED': 'Chưa tạo hồ sơ',
     'PROFILE_CREATED': 'Đã tạo hồ sơ', 'NOT_AUTHENTICATED': 'Cần thiết lập đăng nhập',
+    'NO_AUTH_SOURCE': 'Chưa có nguồn xác thực', 'INVALID_CREDENTIALS': 'Sai mật khẩu',
+    'OTP_REQUIRED': 'Yêu cầu OTP / MFA', 'TECHNICAL_ERROR': 'Lỗi kỹ thuật',
     'SESSION_VALID': 'Phiên hợp lệ', 'SESSION_EXPIRED': 'Phiên hết hiệu lực',
     'PROFILE_BUSY': 'Hồ sơ đang sử dụng', 'IDENTITY_MISMATCH': 'Sai danh tính',
     'ACCESS_RESTRICTED': 'Truy cập bị hạn chế', 'SESSION_UNKNOWN': 'Chưa xác định phiên',

@@ -244,8 +244,12 @@ class TaskManager(QObject):
             stage = getattr(token, 'failure_stage', '') or token.stage or 'WORKER'
             return 'FAILED', f'TIMEOUT · {stage} · {str(error) or "Tác vụ vượt thời gian cho phép."}'
         except VerificationRequired as error:
-            status = ('NEEDS_LOGIN' if error.reason in {'NEEDS_LOGIN', 'PROFILE_NOT_CREATED', 'EXPIRED', 'NO_AUTH_SOURCE'}
-                      else 'VERIFICATION_REQUIRED')
+            if error.reason in {'NEEDS_LOGIN', 'PROFILE_NOT_CREATED', 'EXPIRED', 'NO_AUTH_SOURCE'}:
+                status = 'NEEDS_LOGIN'
+            elif error.reason == 'INVALID_CREDENTIALS':
+                status = 'FAILED'
+            else:
+                status = 'VERIFICATION_REQUIRED'
             return status, f'{error.reason} · {error}'
         except RetryableInspectionError as error:
             return 'FAILED', f'SOURCE_UNAVAILABLE · {str(error) or "Nguồn dữ liệu tạm thời gián đoạn."}'

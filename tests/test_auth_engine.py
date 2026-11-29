@@ -147,3 +147,50 @@ class AuthEngineTests(unittest.TestCase):
         # Main table MUST NOT show old 22.000 ₫ as fresh price!
         self.assertEqual(row_fresh.text[5], '—')
         self.assertEqual(row_fresh.text[6], '—')
+
+    def test_distinct_auth_and_technical_error_states_and_inline_add_account(self):
+        from app.ui.common import status
+        self.workspace.add_accounts([
+            ('noauth@example.org', '', '', 'AUTO'),
+            ('badpwd@example.org', '', '', 'EMAIL_PASSWORD'),
+            ('expired@example.org', '', '', 'AUTO'),
+            ('otp@example.org', '', '', 'EMAIL_PASSWORD'),
+            ('tech@example.org', '', '', 'AUTO'),
+        ])
+        accounts = {a.email.split('@')[0]: a for a in self.workspace.accounts(False)}
+        self.assertEqual(self.workspace.account_by_email('badpwd@example.org').auth_method, 'EMAIL_PASSWORD')
+        vault = MemoryCredentialVault()
+        self.assertEqual(vault.credential_status(accounts['badpwd'].profile_key, 'badpwd@example.org'), 'MISSING')
+        vault.store_password(accounts['badpwd'].profile_key, 'badpwd@example.org', 'never-shown-secret')
+        vault_state = vault.credential_status(accounts['badpwd'].profile_key, 'badpwd@example.org')
+        self.assertEqual(vault_state, 'STORED')
+        self.assertNotIn('never-shown-secret', vault_state)
+
+        class Inspector:
+            def inspect(_self, account, token):
+                key = account.email.split('@')[0]
+                if key == 'tech':
+                    raise TimeoutError('network stalled')
+                mapping = {
+                    'noauth': 'NO_AUTH_SOURCE',
+                    'badpwd': 'INVALID_CREDENTIALS',
+                    'expired': 'EXPIRED',
+                    'otp': 'OTP_REQUIRED',
+                }
+                raise VerificationRequired(mapping[key])
+
+        manager = TaskManager(Inspector())
+        manager.start(self.workspace, [a.id for a in accounts.values()], 'CHECK_OFFER', 2, 10)
+        self.assertTrue(wait_for(lambda: not manager.busy, 12))
+
+        expected_states = {
+            'noauth': ('NO_AUTH_SOURCE', 'Chưa có nguồn xác thực'),
+            'badpwd': ('INVALID_CREDENTIALS', 'Sai mật khẩu'),
+            'expired': ('SESSION_EXPIRED', 'Phiên hết hiệu lực'),
+            'otp': ('OTP_REQUIRED', 'Yêu cầu OTP / MFA'),
+            'tech': ('TECHNICAL_ERROR', 'Lỗi kỹ thuật'),
+        }
+        for key, (state_code, label_text) in expected_states.items():
+            refreshed = self.workspace.account(accounts[key].id)
+            self.assertEqual(refreshed.session_state, state_code)
+            self.assertEqual(status(refreshed.session_state), label_text)

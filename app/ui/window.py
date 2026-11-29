@@ -703,6 +703,8 @@ class MainWindow(QMainWindow):
         item = self.table.item_at(index)
         menu = QMenu(self)
         menu.addAction('Chi tiết tài khoản', lambda: self.show_detail(item.account.id))
+        if not item.account.demo and not item.account.archived:
+            menu.addAction('Thiết lập xác thực', lambda: self.configure_auth(item.account))
         menu.addAction('Sửa tài khoản', lambda: self.edit_records([item.account]))
         menu.addAction('Sao chép email', lambda: QApplication.clipboard().setText(item.account.email))
         menu.addAction('Chọn dòng', lambda: self.table.account_model.set_checks([item.account.id], True))
@@ -754,48 +756,77 @@ class MainWindow(QMainWindow):
 
     def auth_summary_text(self, account):
         method_labels = {
-            'AUTO': 'Tự động (dùng phiên hoặc mật khẩu lưu trên Windows)',
-            'EMAIL_PASSWORD': 'Email + Mật khẩu (Windows Credential Manager)',
+            'AUTO': 'Tự động (phiên sẵn có / Credential Manager)',
+            'EMAIL_PASSWORD': 'Email + Mật khẩu (Credential Manager)',
             'OWNER_INTERACTIVE': 'Đăng nhập trực tiếp qua trình duyệt',
         }
         method = getattr(account, 'auth_method', 'AUTO') or 'AUTO'
         vault = getattr(self.tasks.inspector, 'vault', None)
-        has_pwd = bool(vault and vault.has_credential(account.profile_key, expected_email=account.email))
-        vault_text = 'Đã lưu mật khẩu (Credential Manager)' if has_pwd else 'Chưa lưu mật khẩu'
+        state = vault.credential_status(account.profile_key, expected_email=account.email) if vault else 'UNAVAILABLE'
+        vault_text = {
+            'STORED': 'Windows Credential Manager: Đã có thông tin xác thực (ẩn mật khẩu)',
+            'MISSING': 'Windows Credential Manager: Chưa có thông tin xác thực',
+            'UNAVAILABLE': 'Windows Credential Manager: Không khả dụng',
+        }[state]
         return f'Xác thực: {method_labels.get(method, method)} · {vault_text}'
 
     def configure_auth(self, account):
         vault = getattr(self.tasks.inspector, 'vault', None)
-        has_pwd = bool(vault and vault.has_credential(account.profile_key, expected_email=account.email))
+        state = vault.credential_status(account.profile_key, expected_email=account.email) if vault else 'UNAVAILABLE'
+        has_pwd = state == 'STORED'
         form = Form(
             self,
             'Thiết lập xác thực',
-            f'{account.email}\nMật khẩu (nếu nhập) chỉ lưu trong Windows Credential Manager — không lưu vào SQLite, CSV hay nhật ký.',
+            f'{account.email}\nMật khẩu (nếu nhập) chỉ lưu trong Windows Credential Manager — không hiển thị lại và không lưu vào SQLite, CSV hay nhật ký.',
+        )
+        vault_badge = label(
+            {
+                'STORED': 'Đã tồn tại thông tin xác thực (không hiển thị mật khẩu)',
+                'MISSING': 'Chưa có thông tin xác thực trong Windows Credential Manager',
+                'UNAVAILABLE': 'Windows Credential Manager không khả dụng trên hệ thống này',
+            }[state],
+            'muted', True,
         )
         method_box = choices([
             ('AUTO', 'Tự động (dùng phiên sẵn có hoặc mật khẩu đã lưu)'),
             ('EMAIL_PASSWORD', 'Email + Mật khẩu (tự đăng nhập nền qua Credential Manager)'),
-            ('OWNER_INTERACTIVE', 'Đăng nhập trực tiếp (mở trình duyệt khi thiếu phiên)'),
+            ('OWNER_INTERACTIVE', 'Đăng nhập trực tiếp qua trình duyệt (Google / MFA / QR)'),
         ], getattr(account, 'auth_method', 'AUTO') or 'AUTO')
-        pwd_input = field(placeholder='Để trống nếu giữ nguyên hoặc không dùng mật khẩu')
+        pwd_input = field(placeholder='Nhập mật khẩu mới để lưu/cập nhật (để trống nếu giữ nguyên)')
         pwd_input.setEchoMode(QLineEdit.EchoMode.Password)
-        clear_pwd = QCheckBox('Xóa mật khẩu đã lưu trong Windows Credential Manager')
+        clear_pwd = QCheckBox('Xóa thông tin xác thực đã lưu trong Windows Credential Manager')
         clear_pwd.setEnabled(has_pwd)
+        form.fields.addRow('Credential Manager', vault_badge)
         form.fields.addRow('Phương thức', method_box)
         form.fields.addRow('Mật khẩu CapCut', pwd_input)
         if has_pwd:
             form.fields.addRow('', clear_pwd)
 
+        def sync_inputs(*_):
+            can_pwd = state != 'UNAVAILABLE' and method_box.currentData() in {'AUTO', 'EMAIL_PASSWORD'} and not clear_pwd.isChecked()
+            pwd_input.setEnabled(can_pwd)
+            if not can_pwd:
+                pwd_input.clear()
+
+        method_box.currentIndexChanged.connect(sync_inputs)
+        clear_pwd.toggled.connect(sync_inputs)
+        sync_inputs()
+
         def save():
             chosen = method_box.currentData()
-            secret = pwd_input.text()
+            secret = pwd_input.text() if pwd_input.isEnabled() else ''
             if clear_pwd.isChecked() and vault is not None:
                 vault.delete_credential(account.profile_key)
+                still_has_pwd = False
             elif secret:
                 if vault is None or not vault.available():
                     raise WorkflowError('Windows Credential Manager không khả dụng.')
                 vault.store_password(account.profile_key, account.email, secret)
-            elif chosen == 'EMAIL_PASSWORD' and not has_pwd:
+                still_has_pwd = True
+            else:
+                still_has_pwd = has_pwd
+            secret = ''
+            if chosen == 'EMAIL_PASSWORD' and not still_has_pwd:
                 raise WorkflowError('Nhập mật khẩu để lưu vào Windows Credential Manager cho chế độ Email + Mật khẩu.')
             self.workspace.set_auth_method(account.id, chosen)
 

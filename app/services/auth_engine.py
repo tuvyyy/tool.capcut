@@ -14,6 +14,7 @@ from other browsers or accounts. Never logs or persists plaintext passwords.
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from time import monotonic
 
 from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout, sync_playwright
@@ -163,7 +164,7 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
         if probe.get('has_email_input'):
             break
         try:
-            entry = page.get_by_text('Continue with email', exact=False).first
+            entry = page.get_by_text(re.compile(r'continue with email|tiếp tục với email', re.IGNORECASE)).first
             if entry.count() > 0 and entry.is_visible():
                 entry.click(timeout=3_000)
                 page.wait_for_timeout(400)
@@ -388,8 +389,11 @@ class AuthenticationEngine:
             return inspect_locked(account, token, profile_dir, checkout=False)
 
         # Neither valid session nor owner-configured credential/interactive mode
+        if getattr(account, 'session_state', '') == 'SESSION_VALID':
+            token.report('SESSION_CHECKED', outcome='EXPIRED', session_state='SESSION_EXPIRED')
+            raise VerificationRequired('EXPIRED')
         token.report('SESSION_CHECKED', outcome='NO_AUTH_SOURCE',
-                     session_state='NOT_AUTHENTICATED' if profile_exists else 'PROFILE_NOT_CREATED')
+                     session_state='NO_AUTH_SOURCE' if profile_exists else 'PROFILE_NOT_CREATED')
         raise VerificationRequired('NO_AUTH_SOURCE')
 
     def _run_headless_email_auth(self, account, password, token, profile_dir, executable):
@@ -420,7 +424,7 @@ class AuthenticationEngine:
             token.report('AUTH_COMPLETED', outcome='OK', session_state='SESSION_VALID')
             return
         if outcome.outcome == 'MFA_REQUIRED':
-            token.report('AUTH_COMPLETED', outcome='MFA_REQUIRED', session_state='VERIFICATION_REQUIRED')
+            token.report('AUTH_COMPLETED', outcome='MFA_REQUIRED', session_state='OTP_REQUIRED')
             raise VerificationRequired('OTP_REQUIRED' if outcome.reason == 'OTP_REQUIRED' else 'MFA')
         if outcome.outcome == 'VERIFICATION_REQUIRED':
             token.report('AUTH_COMPLETED', outcome='CAPTCHA', session_state='VERIFICATION_REQUIRED')
@@ -432,7 +436,8 @@ class AuthenticationEngine:
         if outcome.outcome == 'TIMEOUT':
             raise TimeoutError(outcome.detail or 'Hết thời gian đăng nhập CapCut.')
         reason = outcome.reason if outcome.reason in VerificationRequired.MESSAGES else 'NEEDS_LOGIN'
-        token.report('AUTH_COMPLETED', outcome=reason, session_state='NOT_AUTHENTICATED')
+        state_out = 'INVALID_CREDENTIALS' if reason == 'INVALID_CREDENTIALS' else 'NOT_AUTHENTICATED'
+        token.report('AUTH_COMPLETED', outcome=reason, session_state=state_out)
         raise VerificationRequired(reason)
 
     def _run_interactive_auth(self, account, token, profile_dir, executable, *, validator=None):
