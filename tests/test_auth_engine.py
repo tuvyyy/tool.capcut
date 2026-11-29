@@ -1,7 +1,10 @@
 """Focused tests for Authentication Engine, CredentialVault, auto-handoff, and stale price separation."""
 
 import unittest
+from csv import DictReader
 from pathlib import Path
+from subprocess import run
+from sys import executable
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import MagicMock, patch
@@ -12,6 +15,7 @@ from app.database.storage import open_scopes
 from app.providers.capcut_live_provider import CapCutLiveProvider, map_checker_output
 from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
 from app.services.auth_engine import AuthAttemptResult, authenticate_email_password
+from app.services.account_files import write_accounts
 from app.services.credential_vault import CredentialVault, MemoryCredentialVault
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
@@ -151,6 +155,30 @@ class AuthEngineTests(unittest.TestCase):
         provider.inspect.assert_called_once()
         self.assertEqual(manager.snapshot()[2], {'FAILED': 1})
 
+    def test_restart_preserves_worker_stage_and_queued_tasks(self):
+        self.workspace.add_accounts([('interrupted@example.org', ''), ('waiting@example.org', '')])
+        first, second = self.workspace.accounts(False)
+        script = """
+from os import _exit
+from pathlib import Path
+from sys import argv
+from app.database import Database
+from app.services.tasks import TaskStore
+from app.services.workspace import Workspace
+store = TaskStore(Workspace(Database(Path(argv[1])), False))
+running, waiting = store.prepare([int(argv[2]), int(argv[3])], 'CHECK_OFFER')
+store.started(running[0], 'W01', 1)
+store.progress(running[0], running[1], 'W01', 'AUTH_STARTED', outcome='EMAIL_PASSWORD')
+_exit(23)
+"""
+        child = run([executable, '-c', script, str(self.db.path), str(first.id), str(second.id)], timeout=15)
+        self.assertEqual(child.returncode, 23)
+        store = TaskStore(self.workspace)
+        self.assertEqual(store.recover(), (1, 1))
+        interrupted = store.history(first.id)[0]
+        self.assertEqual((interrupted.status, interrupted.failure_stage, interrupted.attempts), ('UNKNOWN', 'AUTH_STARTED', 1))
+        self.assertEqual(store.history(second.id)[0].status, 'QUEUED')
+
     def test_stale_and_unknown_latest_prices_are_never_shown_as_fresh_verified_prices(self):
         self.workspace.add_accounts([('stale@example.org', '')])
         account = self.workspace.accounts(False)[0]
@@ -174,6 +202,12 @@ class AuthEngineTests(unittest.TestCase):
         self.assertTrue(row_stale.is_stale)
         self.assertTrue(row_stale.text[5].startswith('Cũ · '))
         self.assertTrue(row_stale.text[6].startswith('Cũ · '))
+        self.assertEqual(self.workspace.dashboard(False, [account], inspections)['offers'], 0)
+        path = self.root / 'observations.csv'
+        write_accounts(path, [account], inspections, self.workspace.latest_tasks())
+        with path.open(encoding='utf-8-sig', newline='') as csv_file:
+            exported = next(DictReader(csv_file))
+        self.assertEqual(exported['Độ mới dữ liệu đọc'], 'STALE')
 
         # 3. Newer read succeeds with purchase_price=None, renewal_price=None, price_scope=UNKNOWN
         t3 = store.prepare([account.id], 'CHECK_OFFER')[0][0]
@@ -194,3 +228,55 @@ class AuthEngineTests(unittest.TestCase):
         # Main table MUST NOT show old 22.000 ₫ as fresh price!
         self.assertEqual(row_fresh.text[5], '—')
         self.assertEqual(row_fresh.text[6], '—')
+        write_accounts(path, [account], inspections2, self.workspace.latest_tasks())
+        with path.open(encoding='utf-8-sig', newline='') as csv_file:
+            exported = next(DictReader(csv_file))
+        self.assertEqual((exported['Độ mới dữ liệu đọc'], exported['Giá quan sát'], exported['Phạm vi giá']),
+                         ('CURRENT', '', 'UNKNOWN'))
+
+    def test_distinct_auth_and_technical_error_states_and_inline_add_account(self):
+        from app.ui.common import status
+        self.workspace.add_accounts([
+            ('noauth@example.org', '', '', 'AUTO'),
+            ('badpwd@example.org', '', '', 'EMAIL_PASSWORD'),
+            ('expired@example.org', '', '', 'AUTO'),
+            ('otp@example.org', '', '', 'EMAIL_PASSWORD'),
+            ('tech@example.org', '', '', 'AUTO'),
+        ])
+        accounts = {a.email.split('@')[0]: a for a in self.workspace.accounts(False)}
+        self.assertEqual(self.workspace.account_by_email('badpwd@example.org').auth_method, 'EMAIL_PASSWORD')
+        vault = MemoryCredentialVault()
+        self.assertEqual(vault.credential_status(accounts['badpwd'].profile_key, 'badpwd@example.org'), 'MISSING')
+        vault.store_password(accounts['badpwd'].profile_key, 'badpwd@example.org', 'never-shown-secret')
+        vault_state = vault.credential_status(accounts['badpwd'].profile_key, 'badpwd@example.org')
+        self.assertEqual(vault_state, 'STORED')
+        self.assertNotIn('never-shown-secret', vault_state)
+
+        class Inspector:
+            def inspect(_self, account, token):
+                key = account.email.split('@')[0]
+                if key == 'tech':
+                    raise TimeoutError('network stalled')
+                mapping = {
+                    'noauth': 'NO_AUTH_SOURCE',
+                    'badpwd': 'INVALID_CREDENTIALS',
+                    'expired': 'EXPIRED',
+                    'otp': 'OTP_REQUIRED',
+                }
+                raise VerificationRequired(mapping[key])
+
+        manager = TaskManager(Inspector())
+        manager.start(self.workspace, [a.id for a in accounts.values()], 'CHECK_OFFER', 2, 10)
+        self.assertTrue(wait_for(lambda: not manager.busy, 12))
+
+        expected_states = {
+            'noauth': ('NO_AUTH_SOURCE', 'Chưa có nguồn xác thực'),
+            'badpwd': ('INVALID_CREDENTIALS', 'Sai mật khẩu'),
+            'expired': ('SESSION_EXPIRED', 'Phiên hết hiệu lực'),
+            'otp': ('OTP_REQUIRED', 'Yêu cầu OTP / MFA'),
+            'tech': ('TECHNICAL_ERROR', 'Lỗi kỹ thuật'),
+        }
+        for key, (state_code, label_text) in expected_states.items():
+            refreshed = self.workspace.account(accounts[key].id)
+            self.assertEqual(refreshed.session_state, state_code)
+            self.assertEqual(status(refreshed.session_state), label_text)

@@ -26,7 +26,7 @@ class ExistingSessionProvider(CapCutLiveProvider):
         return self._inspect(account, token, checkout=False)
 
 
-def verify(source, result_root, timeout):
+def verify(source, result_root, timeout, account_ids=None):
     if source.resolve() == result_root.resolve():
         raise ValueError('Acceptance requires a separate result directory.')
     result_root.mkdir(parents=True, exist_ok=False)
@@ -35,17 +35,22 @@ def verify(source, result_root, timeout):
     live, simulation = open_scopes(result_root)
     scopes = {False: Workspace(live, False), True: Workspace(simulation, True)}
     workspace = scopes[False]
-    accounts = workspace.accounts(False)
+    accounts = [account for account in workspace.accounts(False) if account_ids is None or account.id in account_ids]
     qt = QApplication.instance() or QApplication([])
     window = MainWindow(scopes, result_root, inspector=ExistingSessionProvider(source / 'profiles'))
     window.scope.setCurrentIndex(window.scope.findData(False))
     window.show()
     try:
+        if not accounts or (account_ids is not None and {account.id for account in accounts} != set(account_ids)):
+            raise ValueError('Chọn hồ sơ Live đang theo dõi để nghiệm thu.')
+        store = TaskStore(workspace)
+        previous = {account.id: {task.id for task in store.history(account.id)} for account in accounts}
         ready = monotonic() + 10
         while window.read_job is not None and monotonic() < ready:
             qt.processEvents()
             sleep(.02)
-        window.tasks.start(workspace, [a.id for a in accounts], 'CHECK_OFFER', 2, timeout)
+        if not window.tasks.start(workspace, [a.id for a in accounts], 'CHECK_OFFER', 2, timeout):
+            raise RuntimeError('Background Checker chưa thể bắt đầu trên bản sao SQLite.')
         deadline = monotonic() + timeout * max(1, len(accounts)) + 30
         while window.tasks.busy and monotonic() < deadline:
             qt.processEvents()
@@ -63,7 +68,10 @@ def verify(source, result_root, timeout):
         inspections = workspace.latest_inspections()
         for original in accounts:
             account = workspace.account(original.id)
-            task = TaskStore(workspace).history(account.id)[0]
+            tasks = store.history(account.id)
+            task = next((task for task in tasks if task.id not in previous[account.id]), None)
+            if task is None:
+                raise RuntimeError('Background Checker chưa tạo tác vụ nghiệm thu mới cho hồ sơ được chọn.')
             read = inspections.get(account.id)
             with live.read() as session:
                 from sqlalchemy import select
@@ -106,5 +114,6 @@ if __name__ == '__main__':
         default=Path(os.environ['LOCALAPPDATA']) / 'AccRe' / 'CapCutManager')
     parser.add_argument('--result-root', required=True, type=Path)
     parser.add_argument('--timeout', type=int, default=25, choices=range(1, 181))
+    parser.add_argument('--account-id', type=int, action='append', help='Live account ID to read. Can be repeated.')
     args = parser.parse_args()
-    print(json.dumps(verify(args.data_root, args.result_root, args.timeout), ensure_ascii=True, indent=2))
+    print(json.dumps(verify(args.data_root, args.result_root, args.timeout, args.account_id), ensure_ascii=True, indent=2))

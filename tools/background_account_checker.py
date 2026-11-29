@@ -600,7 +600,8 @@ CHECKOUT_GUARD = """() => {
         e => e.checkVisibility() &&
         /two.factor authentication|two.step verification|multi.factor authentication|xác thực hai bước|xác thực nhiều bước/i.test(e.innerText || '')
     );
-    return {security, captcha, login, mfa};
+    const otp = [...document.querySelectorAll('input[autocomplete="one-time-code"]')].some(e => e.checkVisibility());
+    return {security, captcha, login, mfa, otp};
 }"""
 
 
@@ -612,6 +613,8 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
                     "reason": "CAPCUT_ACCOUNT_SECURITY_RESTRICTION"}
         if signals["captcha"]:
             return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "CAPTCHA"}
+        if signals.get("otp"):
+            return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "OTP_REQUIRED"}
         if signals.get("mfa"):
             return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "MFA"}
         if signals["login"]:
@@ -650,27 +653,32 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
 
     page.on('response', document_response)
     try:
+        if checkpoint:
+            checkpoint()
+        blocked = guarded_result(page.evaluate(CHECKOUT_GUARD))
+        if blocked:
+            return blocked
         entry.click(timeout=min(timeout_ms, 5_000))
         entry_clicked = True
         signals = _wait_cancellable(
             page, f"() => {{ const s = ({CHECKOUT_GUARD})(); return "
-            "(s.security || s.captcha || s.login || s.mfa) ? s : false; }",
+            "(s.security || s.captcha || s.login || s.mfa || s.otp) ? s : false; }",
             min(timeout_ms, 5_000), checkpoint=checkpoint,
         )
-    except TimeoutError:
-        denied = navigation_denial()
-        if denied:
-            return denied
-        if not entry_clicked:
-            return {"status": "FAILED", "scope": "UNKNOWN", "reason": "UPGRADE_ENTRY_TIMEOUT"}
-        signals = page.evaluate(CHECKOUT_GUARD)
     except Error as error:
         denied = navigation_denial()
         if denied:
             return denied
-        network = re.search(r'net::ERR_[A-Z0-9_]+', str(error))
-        return {"status": "FAILED", "scope": "UNKNOWN",
-                "reason": network[0] if network else "CHECKOUT_DOM_READ_FAILED"}
+        try:
+            signals = page.evaluate(CHECKOUT_GUARD)
+        except Error:
+            signals = None
+        if signals and (blocked := guarded_result(signals)):
+            return blocked
+        if not (signals is not None and entry_clicked and isinstance(error, TimeoutError)):
+            network = re.search(r'net::ERR_[A-Z0-9_]+', str(error))
+            reason = 'UPGRADE_ENTRY_TIMEOUT' if isinstance(error, TimeoutError) else 'CHECKOUT_DOM_READ_FAILED'
+            return {"status": "FAILED", "scope": "UNKNOWN", "reason": network[0] if network else reason}
     finally:
         page.remove_listener('response', document_response)
     denied = navigation_denial()

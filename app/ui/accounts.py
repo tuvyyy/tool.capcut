@@ -1,8 +1,8 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHeaderView, QMessageBox,
-                               QTableView, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHeaderView, QLineEdit,
+                               QMessageBox, QTableView, QVBoxLayout)
 
 from app.core.security import normalize_email, safe_text
 from app.core.state_machine import State, WorkflowError
@@ -133,26 +133,110 @@ def import_file(window):
     window.background(lambda: load_source(path), opened)
 
 
+AUTH_METHOD_OPTIONS = [
+    ('AUTO', 'Tự động (dùng phiên sẵn có hoặc mật khẩu đã lưu)'),
+    ('EMAIL_PASSWORD', 'Email + Mật khẩu (tự đăng nhập nền qua Credential Manager)'),
+    ('OWNER_INTERACTIVE', 'Đăng nhập trực tiếp qua trình duyệt (Google / MFA / QR)'),
+]
+
+
 def add_account(window):
-    description = 'Simulation dùng địa chỉ @demo.example.' if window.demo else 'Nhập email tài khoản bạn được phép quản lý.'
+    description = ('Simulation dùng địa chỉ @demo.example.' if window.demo else
+                   'Nhập email và thiết lập phương thức xác thực cho tài khoản bạn được phép quản lý.\n'
+                   'Mật khẩu (nếu nhập) chỉ lưu trong Windows Credential Manager — không lưu vào SQLite, CSV hay nhật ký.')
     dialog = Form(window, 'Thêm tài khoản', description)
     email, notes, tags = field(placeholder='email@example.com'), field(), field()
     dialog.fields.addRow('Email', email)
+
+    auth_method = None
+    password_input = None
+    run_now = None
+    vault = getattr(getattr(window, 'tasks', None), 'inspector', None)
+    vault = getattr(vault, 'vault', None)
+    created_state = {'id': None, 'stored_vault': False, 'method': 'AUTO'}
+
+    if not window.demo:
+        auth_method = choices(AUTH_METHOD_OPTIONS, 'AUTO')
+        password_input = field(placeholder='Tùy chọn · chỉ lưu vào Windows Credential Manager')
+        password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        vault_ready = bool(vault and vault.available())
+        vault_status = label(
+            'Windows Credential Manager: Sẵn sàng (chỉ lưu an toàn, không hiển thị lại mật khẩu)'
+            if vault_ready else 'Windows Credential Manager: Không khả dụng trên hệ thống này',
+            'muted', True,
+        )
+        run_now = QCheckBox('Xác thực và kiểm tra ngay sau khi thêm')
+        run_now.setChecked(False)
+
+        def sync_auth_fields(*_):
+            chosen = auth_method.currentData()
+            has_secret = bool(password_input.text())
+            can_pwd = vault_ready and chosen in {'AUTO', 'EMAIL_PASSWORD'}
+            password_input.setEnabled(can_pwd)
+            if not can_pwd:
+                password_input.clear()
+            can_start = not window.tasks.busy and (
+                chosen == 'OWNER_INTERACTIVE' or (can_pwd and has_secret)
+            )
+            run_now.setEnabled(can_start)
+            if not can_start:
+                run_now.setChecked(False)
+                run_now.setToolTip('Nhập mật khẩu hoặc chọn Đăng nhập trực tiếp để xác thực ngay.')
+            else:
+                run_now.setToolTip('Tự động xác thực rồi chuyển sang Background Checker mà không cần bấm Bắt đầu lần nữa.')
+
+        auth_method.currentIndexChanged.connect(sync_auth_fields)
+        password_input.textChanged.connect(sync_auth_fields)
+        dialog.fields.addRow('Phương thức xác thực', auth_method)
+        dialog.fields.addRow('Mật khẩu CapCut', password_input)
+        dialog.fields.addRow('Kho bảo mật', vault_status)
+        sync_auth_fields()
+
     dialog.fields.addRow('Nhãn', tags)
     dialog.fields.addRow('Ghi chú', notes)
+    if run_now is not None:
+        dialog.fields.addRow('', run_now)
 
     def save():
         address = normalize_email(email.text())
         if window.demo != address.endswith('@demo.example'):
             raise WorkflowError('Email không thuộc chế độ đang mở.')
+        chosen = auth_method.currentData() if auth_method is not None else 'AUTO'
+        secret = password_input.text() if (password_input is not None and password_input.isEnabled()) else ''
+        if not window.demo:
+            if chosen == 'EMAIL_PASSWORD' and not secret:
+                raise WorkflowError('Nhập mật khẩu để lưu vào Windows Credential Manager cho chế độ Email + Mật khẩu.')
+            if secret and (vault is None or not vault.available()):
+                raise WorkflowError('Windows Credential Manager không khả dụng.')
         _, duplicate, _ = window.workspace.add_accounts([
-            (address, safe_text(notes.text()), safe_text(tags.text(), 160))], window.demo)
+            (address, safe_text(notes.text()), safe_text(tags.text(), 160), chosen)], window.demo)
         if duplicate:
             raise WorkflowError('Email đã tồn tại. Nếu đã lưu trữ, có thể khôi phục trong bảng.')
+        if not window.demo:
+            account = window.workspace.account_by_email(address)
+            if account is not None:
+                created_state['id'] = account.id
+                created_state['method'] = chosen
+                if secret:
+                    vault.store_password(account.profile_key, account.email, secret)
+                    created_state['stored_vault'] = True
+        secret = ''
 
     if dialog.show_for(save, 'Thêm'):
-        window.saved('Đã thêm tài khoản. Mở Chi tiết → Thiết lập phiên đăng nhập cho tài khoản mới.'
-                     if not window.demo else 'Đã thêm tài khoản.')
+        if window.demo:
+            window.saved('Đã thêm tài khoản.')
+            return
+        if created_state['stored_vault']:
+            msg = 'Đã thêm tài khoản và lưu mật khẩu an toàn trong Windows Credential Manager.'
+        elif created_state['method'] == 'OWNER_INTERACTIVE':
+            msg = 'Đã thêm tài khoản (chế độ đăng nhập trực tiếp qua trình duyệt).'
+        else:
+            msg = 'Đã thêm tài khoản (chưa có mật khẩu trong Windows Credential Manager).'
+        window.saved(msg)
+        if run_now is not None and run_now.isChecked() and created_state['id'] is not None:
+            timeout = window.session.values()['timeout_seconds']
+            if window.tasks.start(window.workspace, [created_state['id']], 'CHECK_OFFER', 1, timeout):
+                window.notice('Đang xác thực và tự chuyển sang Background Checker…')
 
 
 def edit_accounts(window, records):

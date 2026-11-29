@@ -91,7 +91,23 @@ class CredentialVault:
             return None
 
     def has_credential(self, profile_key, expected_email=None):
-        return bool(self.load_password(profile_key, expected_email=expected_email))
+        if not self.available():
+            return False
+        target = self._target(profile_key)
+        try:
+            cred = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC, 0)
+        except Exception:
+            return False
+        username = str(cred.get('UserName') or '').strip().lower()
+        if expected_email and username != normalize_email(expected_email):
+            return False
+        return bool(cred.get('CredentialBlob'))
+
+    def credential_status(self, profile_key, expected_email=None):
+        """Return safe non-secret status: 'STORED', 'MISSING', or 'UNAVAILABLE'."""
+        if not self.available():
+            return 'UNAVAILABLE'
+        return 'STORED' if self.has_credential(profile_key, expected_email=expected_email) else 'MISSING'
 
     def delete_credential(self, profile_key):
         if not self.available():
@@ -136,6 +152,9 @@ class MemoryCredentialVault:
 
     def has_credential(self, profile_key, expected_email=None):
         return bool(self.load_password(profile_key, expected_email=expected_email))
+
+    def credential_status(self, profile_key, expected_email=None):
+        return 'STORED' if self.has_credential(profile_key, expected_email=expected_email) else 'MISSING'
 
     def delete_credential(self, profile_key):
         target = _target_name(profile_key)

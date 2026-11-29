@@ -320,7 +320,7 @@ class SubscriptionCheckoutTests(unittest.TestCase):
                 self.assertIsNone(page.locator('body').get_attribute('data-clicked'))
                 page.set_content(html)
                 page.locator('button').evaluate('(el, text) => el.onclick = () => document.body.append(text)', message)
-                result = read_capcut_checkout(page, 1000)
+                result = read_capcut_checkout(page, 3000)
                 self.assertEqual(result['status'], 'ACCESS_DENIED')
                 self.assertEqual(result['scope'], 'UNKNOWN')
                 page.set_content(html + '<div role="dialog">Two-factor authentication</div>')

@@ -345,9 +345,9 @@ def _pill_tone(column, text):
     if column == SESSION_COLUMN:
         if any(k in t for k in ('hợp lệ', 'Đã đối chiếu')):
             return 'success'
-        if any(k in t for k in ('Sai tài khoản', 'hết hiệu lực', 'từ chối')):
+        if any(k in t for k in ('Sai tài khoản', 'Sai mật khẩu', 'hết hiệu lực', 'từ chối', 'Lỗi kỹ thuật', 'hạn chế')):
             return 'danger'
-        if any(k in t for k in ('Cần ', 'Chưa ', 'cũ')):
+        if any(k in t for k in ('Cần ', 'Chưa ', 'Yêu cầu', 'cũ')):
             return 'warn'
         return 'neutral'
     if column == 4:  # Ưu đãi
