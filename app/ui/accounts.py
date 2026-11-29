@@ -134,61 +134,72 @@ def import_file(window):
 
 
 AUTH_METHOD_OPTIONS = [
-    ('AUTO', 'Tự động (dùng phiên sẵn có hoặc mật khẩu đã lưu)'),
     ('EMAIL_PASSWORD', 'Email + Mật khẩu (tự đăng nhập nền qua Credential Manager)'),
-    ('OWNER_INTERACTIVE', 'Đăng nhập trực tiếp qua trình duyệt (Google / MFA / QR)'),
+    ('OWNER_INTERACTIVE', 'Đăng nhập qua trình duyệt (Google / TikTok / MFA / QR)'),
+    ('AUTO', 'Tự động (dùng phiên sẵn có hoặc thêm mật khẩu sau)'),
 ]
 
 
 def add_account(window):
     description = ('Simulation dùng địa chỉ @demo.example.' if window.demo else
-                   'Nhập email và thiết lập phương thức xác thực cho tài khoản bạn được phép quản lý.\n'
-                   'Mật khẩu (nếu nhập) chỉ lưu trong Windows Credential Manager — không lưu vào SQLite, CSV hay nhật ký.')
+                   'Nhập Email và Mật khẩu CapCut để tự động đăng nhập nền.\n'
+                   'Mật khẩu chỉ lưu trong Windows Credential Manager — không lưu vào SQLite, CSV hay nhật ký.')
     dialog = Form(window, 'Thêm tài khoản', description)
     email, notes, tags = field(placeholder='email@example.com'), field(), field()
-    dialog.fields.addRow('Email', email)
+    dialog.fields.addRow('Email *', email)
 
     auth_method = None
     password_input = None
     run_now = None
     vault = getattr(getattr(window, 'tasks', None), 'inspector', None)
     vault = getattr(vault, 'vault', None)
-    created_state = {'id': None, 'stored_vault': False, 'method': 'AUTO'}
+    created_state = {'id': None, 'stored_vault': False, 'method': 'EMAIL_PASSWORD'}
 
     if not window.demo:
-        auth_method = choices(AUTH_METHOD_OPTIONS, 'AUTO')
-        password_input = field(placeholder='Tùy chọn · chỉ lưu vào Windows Credential Manager')
-        password_input.setEchoMode(QLineEdit.EchoMode.Password)
         vault_ready = bool(vault and vault.available())
+        default_method = 'EMAIL_PASSWORD' if vault_ready else 'OWNER_INTERACTIVE'
+        auth_method = choices(AUTH_METHOD_OPTIONS, default_method)
+        password_input = field(placeholder='Nhập mật khẩu CapCut (lưu vào Windows Credential Manager)')
+        password_input.setEchoMode(QLineEdit.EchoMode.Password)
         vault_status = label(
-            'Windows Credential Manager: Sẵn sàng (chỉ lưu an toàn, không hiển thị lại mật khẩu)'
+            'Windows Credential Manager: Sẵn sàng (ẩn mật khẩu, không lưu SQLite)'
             if vault_ready else 'Windows Credential Manager: Không khả dụng trên hệ thống này',
             'muted', True,
         )
-        run_now = QCheckBox('Xác thực và kiểm tra ngay sau khi thêm')
-        run_now.setChecked(False)
+        run_now = QCheckBox('Tự động đăng nhập và kiểm tra ngay sau khi thêm')
+        run_now.setChecked(not window.tasks.busy)
+        user_toggled = {'manual': False}
+        run_now.clicked.connect(lambda *_: user_toggled.__setitem__('manual', True))
 
         def sync_auth_fields(*_):
             chosen = auth_method.currentData()
             has_secret = bool(password_input.text())
-            can_pwd = vault_ready and chosen in {'AUTO', 'EMAIL_PASSWORD'}
+            can_pwd = vault_ready and chosen in {'EMAIL_PASSWORD', 'AUTO'}
             password_input.setEnabled(can_pwd)
+            if chosen == 'EMAIL_PASSWORD':
+                password_input.setPlaceholderText('Bắt buộc · lưu an toàn vào Windows Credential Manager')
+            elif chosen == 'AUTO':
+                password_input.setPlaceholderText('Tùy chọn · nhập nếu muốn tự đăng nhập nền')
+            else:
+                password_input.setPlaceholderText('Không cần mật khẩu khi đăng nhập qua trình duyệt')
             if not can_pwd:
                 password_input.clear()
             can_start = not window.tasks.busy and (
-                chosen == 'OWNER_INTERACTIVE' or (can_pwd and has_secret)
+                chosen in {'EMAIL_PASSWORD', 'OWNER_INTERACTIVE'} or (can_pwd and has_secret)
             )
             run_now.setEnabled(can_start)
             if not can_start:
                 run_now.setChecked(False)
-                run_now.setToolTip('Nhập mật khẩu hoặc chọn Đăng nhập trực tiếp để xác thực ngay.')
+                run_now.setToolTip('Nhập mật khẩu hoặc chọn Đăng nhập qua trình duyệt để chạy ngay.')
             else:
+                if not user_toggled['manual']:
+                    run_now.setChecked(True)
                 run_now.setToolTip('Tự động xác thực rồi chuyển sang Background Checker mà không cần bấm Bắt đầu lần nữa.')
 
         auth_method.currentIndexChanged.connect(sync_auth_fields)
         password_input.textChanged.connect(sync_auth_fields)
-        dialog.fields.addRow('Phương thức xác thực', auth_method)
         dialog.fields.addRow('Mật khẩu CapCut', password_input)
+        dialog.fields.addRow('Phương thức', auth_method)
         dialog.fields.addRow('Kho bảo mật', vault_status)
         sync_auth_fields()
 
