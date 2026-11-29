@@ -43,6 +43,9 @@ def prepare_stripe_test(window, item):
 
 def open_checkout(window, item):
     account, queued = item.account, item.payment
+    if not account.demo and account.checkout_access_status == 'RESTRICTED':
+        window.notice('CapCut đang hạn chế checkout của tài khoản này.', True)
+        return
     if account.offer_currency != VND:
         window.notice(FOREIGN_QUOTE, True)
         return

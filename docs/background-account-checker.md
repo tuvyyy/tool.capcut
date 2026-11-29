@@ -1,5 +1,33 @@
 # Kiểm chứng Background Account Checker
 
+## Ổn định tích hợp Live sau baseline 01f8cff
+
+Lượt checkout cũ được phân loại là hạn chế truy cập của tài khoản theo thông báo hoạt động bất thường từ CapCut. Phiên, email bị che và UID đã đọc được trong lượt đó. Upgrade của Pro đã được tìm thấy và bấm. Thông báo hạn chế xuất hiện tại cùng trang quản lý gói.
+
+| Trường hợp | Mức bằng chứng |
+|---|---|
+| Tài khoản bị hạn chế checkout | Đã quan sát trực tiếp ở lượt cũ. Đã ghi khóa RESTRICTED cho đúng hồ sơ có UID liên kết, với audit nêu rõ nguồn là trace cũ |
+| Phiên hết hạn của hồ sơ bị hạn chế | Chưa có bằng chứng. Lượt cũ đọc được phiên và UID |
+| HTTP 403/429 tại checkout cũ | Chưa được ghi nhận trong trace đó. Code mới phân loại riêng HTTP tài liệu chính, kiểm chứng bằng fixture |
+| CAPTCHA/MFA tại checkout cũ | Chưa quan sát thấy. Guard mới nhận diện CAPTCHA và nội dung MFA tường minh |
+| Lỗi selector | Có một lượt thăm dò modal bị timeout trước đó. Lượt nhận thông báo hạn chế đã tìm thấy và bấm đúng Upgrade |
+| Lỗi điều hướng/timeout tại checkout cũ | Chưa có bằng chứng cho hai nguyên nhân này ở bước nhận thông báo. Checkout cuối vẫn chưa được đọc |
+| Checkout chưa khả dụng | Giữ PARTIAL/UNKNOWN khi thiếu nguồn cuối. Các trường tổng tiền, thuế/phí và phương thức thanh toán chưa được xác minh |
+
+Đợt ổn định này không chạy checkout trên hồ sơ bị hạn chế. Provider chặn checkout trước khi tạo browser context nếu khóa RESTRICTED đã được lưu. Hạn chế này cũng chặn bước giữ ngân sách Live. Tác vụ đọc tài khoản thông thường vẫn dùng phiên hiện có và được kiểm tra quyền riêng.
+
+Đã kiểm tra hai tài khoản Live hiện có. Hồ sơ thứ nhất đã quan sát là Free. Hồ sơ thứ hai có thư mục browser nhưng chưa xác minh phiên Pro. Lượt provider đầu gặp TimeoutError, chưa xác định được bước cụ thể từ kết quả đó. Lượt kiểm tra điều hướng giới hạn sau đó trả HTTP 200 và chuyển về trang công khai, không tìm thấy avatar tài khoản. Tên Pro lưu trong hồ sơ chưa đủ để xác nhận thuê bao. Vì vậy dữ liệu thuê bao trả phí vẫn NOT_RUN.
+
+Khóa profile mới dùng byte lock của Windows, chung cho provider headless, Browser async và BrowserProcess native. Khóa tồn tại suốt vòng đời context/process và được giải phóng khi đóng hoặc khi tiến trình sở hữu kết thúc. Các tiến trình AccRe đồng thời không thể dùng cùng profile. Khi context async đóng lỗi, khóa được giữ đến sự kiện đóng thực tế hoặc khi runtime kết thúc. Chrome/Edge vẫn quản lý khóa nội bộ của browser đối với tiến trình mở ngoài AccRe.
+
+Kết quả hợp lệ gần nhất tiếp tục được trả về sau khi lần đọc mới thất bại, kèm nhãn STALE, thời điểm gốc và nguyên nhân lần thử mới. Bảng, chi tiết và export thể hiện dữ liệu cũ. Thống kê hiện tại loại quan sát stale. Lỗi timeout, profile bận, HTTP, yêu cầu xác thực và lỗi đóng context có mã nguyên nhân trong TaskRecord.
+
+Nút Dừng khẩn cấp đổi thành Gỡ dừng khẩn cấp khi cờ bật. Tooltip Bắt đầu và cảnh báo chính nêu đúng khóa khẩn cấp. Người dùng chủ động bấm để gỡ. Ngân sách được kiểm tra riêng cho thanh toán. Database chính tiếp tục giữ Dừng khẩn cấp trong toàn bộ kiểm chứng.
+
+Đã chạy MainWindow.start_tasks → TaskManager → CapCutLiveProvider → TaskStore → SQLite → Account Table với nguồn CapCut thật trên bản sao database. Một tác vụ SUCCESS, bảng hiển thị Miễn phí, kết quả tự lưu và không stale. Kết quả lần này là một phần, subscription_state UNKNOWN. Hồ sơ vẫn mang khóa checkout RESTRICTED. Bản sao riêng tắt emergency và chỉ chọn hồ sơ có phiên hợp lệ, database chính giữ nguyên cờ bảo vệ.
+
+Schema v10 thêm checkout_access_status và checkout_access_reason. Migration v9 → v10 đã chạy trên bản sao Live và Simulation, so sánh toàn bộ giá trị các cột gốc và kiểm tra integrity/foreign keys. Đã đối chiếu lại [browserContext.ts của Playwright](https://github.com/microsoft/playwright/blob/a804c193562095b0da20e5d4679fa87e4c8e5563/packages/playwright-core/src/server/browserContext.ts) về trạng thái closing/closed và close promise, áp dụng nguyên tắc chờ đóng thực tế trước khi giải phóng ownership. Khóa Windows dùng thư viện chuẩn, không thêm dependency.
+
 ## Subscription và checkout Live trên baseline f19f57e
 
 Đợt này đã chạy lại trên đúng một tài khoản chính chủ với hồ sơ Edge headless hiện có. Nguồn quan sát là /my-edit, modal quản lý gói và trang Settings của tài khoản.

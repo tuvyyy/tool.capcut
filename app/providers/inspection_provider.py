@@ -26,11 +26,14 @@ def _clean_uid(value):
 
 class VerificationRequired(Exception):
     MESSAGES = {
+        'CHECKOUT_RESTRICTED': 'CHECKOUT_RESTRICTED · CapCut đã hạn chế checkout của tài khoản này.',
         'CAPTCHA': 'CapCut yêu cầu CAPTCHA.',
         'MFA': 'CapCut yêu cầu xác thực nhiều bước.',
         'EXPIRED': 'Phiên đăng nhập đã hết hạn.',
         'NEEDS_LOGIN': 'Hồ sơ chưa đăng nhập hoặc phiên đã đăng xuất.',
         'ACCESS_DENIED': 'CapCut từ chối truy cập hoặc giới hạn tần suất (403/429).',
+        'HTTP_403': 'Nguồn tài khoản trả HTTP 403.',
+        'HTTP_429': 'Nguồn tài khoản trả HTTP 429.',
         'SECURITY': 'Phiên yêu cầu xác minh hoặc không đúng tài khoản.',
     }
 
@@ -76,6 +79,7 @@ class AccountInspection:
     subscription_read_status: str = 'NOT_RUN'
     checkout_read_status: str = 'NOT_RUN'
     checkout_reason: str = ''
+    read_detail: str = ''
 
     def checked(self, expected_email, expected_uid=''):
         expected = normalize_email(expected_email)
@@ -161,6 +165,7 @@ class AccountInspection:
             account_uid=account_uid,
             terms=safe_text(self.terms, 300),
             checkout_reason=safe_text(self.checkout_reason, 120),
+            read_detail=safe_text(self.read_detail, 300),
         )
 
 

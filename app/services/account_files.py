@@ -22,7 +22,8 @@ HEADERS = ('Email', 'Trạng thái tài khoản', 'Gói', 'Trạng thái ưu đ�
            'Hết hạn đọc được', 'Thời điểm đọc', 'Trạng thái tác vụ', 'Mức đầy đủ', 'Bắt đầu đọc được',
            'Gia hạn tiếp theo đọc được', 'Tự gia hạn đọc được', 'Nền tảng mua đọc được',
            'Trạng thái hủy đọc được', 'Nguồn subscription', 'Subscription hiện tại',
-           'Kết quả đọc subscription', 'Kết quả đọc checkout', 'Chi tiết đọc checkout')
+           'Kết quả đọc subscription', 'Kết quả đọc checkout', 'Chi tiết đọc checkout',
+           'Độ mới dữ liệu đọc', 'Lý do lần đọc gần nhất')
 
 
 ALIASES = (
@@ -166,8 +167,8 @@ def read_accounts(path):
 
 
 def _report_row(account, inspection=None, task=None):
-    if task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS':
-        inspection = None
+    stale = bool(inspection and (getattr(inspection, 'is_stale', False) or
+                 (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS')))
     cancelled = bool(account.cancel_verified_at and account.state in {State.CANCEL_VERIFIED, State.COMPLETED})
     currency = account.offer_currency
     if inspection is not None:
@@ -205,7 +206,9 @@ def _report_row(account, inspection=None, task=None):
               if inspection else ('UNKNOWN', None, None, 'UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN')),
             *((inspection.subscription_state, inspection.subscription_read_status,
                inspection.checkout_read_status, inspection.checkout_reason)
-              if inspection else ('UNKNOWN', 'NOT_RUN', 'NOT_RUN', '')))
+              if inspection else ('UNKNOWN', 'NOT_RUN', 'NOT_RUN', '')),
+            'STALE' if stale else 'CURRENT' if inspection else 'NOT_READ',
+            redact(getattr(inspection, 'latest_attempt_detail', '')) if inspection else '')
 
 
 def safe_csv(value):

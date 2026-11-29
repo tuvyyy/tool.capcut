@@ -17,6 +17,8 @@ class Base(DeclarativeBase):
 
 class Account(Base):
     __tablename__ = 'accounts'
+    checkout_access_status: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
+    checkout_access_reason: Mapped[str] = mapped_column(String(120), default='')
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(254), unique=True)

@@ -282,6 +282,10 @@ class SubscriptionCheckoutTests(unittest.TestCase):
                 result = read_capcut_checkout(page, 1000)
                 self.assertEqual(result['status'], 'ACCESS_DENIED')
                 self.assertEqual(result['scope'], 'UNKNOWN')
+                page.set_content(html + '<div role="dialog">Two-factor authentication</div>')
+                self.assertEqual(read_capcut_checkout(page, 1000)['reason'], 'MFA')
+                page.set_content('<main>Checkout unavailable</main>')
+                self.assertEqual(read_capcut_checkout(page, 1000)['reason'], 'UPGRADE_ENTRY_NOT_VISIBLE')
 
     def test_current_plan_scope_distinguishes_free_paid_and_missing(self):
         from tools.background_account_checker import read_capcut_account_ui, empty_steps
@@ -307,6 +311,26 @@ class SubscriptionCheckoutTests(unittest.TestCase):
                         self.assertEqual((raw['subscription']['state'], raw['subscription']['read_status']), (state, read_status))
                         page.close()
 
+    def test_checkout_http_denial_is_distinct_from_account_security_message(self):
+        from tools.background_account_checker import read_capcut_checkout
+        html = '''<div class="subscriptionModal-wrapper"><section class="subscriptionProductSection">
+            <h2 class="subscriptionProductSection-title">Pro</h2>
+            <button onclick="location.href='/denied'">Upgrade</button></section></div>'''
+        with sync_playwright() as p:
+            with p.chromium.launch(headless=True) as browser:
+                for code in (403, 429):
+                    page = browser.new_page()
+                    def respond(route):
+                        route.fulfill(status=code if route.request.url.endswith('/denied') else 200,
+                                      body='Access denied' if route.request.url.endswith('/denied') else html,
+                                      content_type='text/html')
+                    page.route('http://127.0.0.1:12345/**', respond)
+                    page.goto('http://127.0.0.1:12345/account')
+                    result = read_capcut_checkout(page, 3000)
+                    self.assertEqual(result['status'], 'ACCESS_DENIED')
+                    self.assertEqual(result['reason'], f'HTTP_{code}')
+                    page.close()
+
     def test_failed_latest_read_hides_old_result_preserves_history(self):
         self.workspace = Workspace(self.db, False)
         self.workspace.add_accounts([('live@example.org', '')])
@@ -319,7 +343,14 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         self.assertIn(account.id, self.workspace.latest_inspections())
         task2 = store.prepare([account.id], 'CHECK_OFFER')[0][0]
         store.finished(task2, account.id, 'W01', 'FAILED', 'Connection lost')
-        self.assertNotIn(account.id, self.workspace.latest_inspections())
+        saved = self.workspace.latest_inspections()
+        self.assertTrue(saved[account.id].is_stale)
+        self.assertEqual(saved[account.id].latest_attempt_detail, 'Connection lost')
+        from app.ui.account_table import build_rows
+        row = build_rows([account], {}, self.workspace.latest_tasks(), saved)[0]
+        self.assertTrue(row.is_stale)
+        self.assertIn('Dữ liệu cũ', row.text[4])
+        self.assertIsNotNone(row.inspection)
         with self.db.read() as session:
             from app.models import InspectionRecord
             self.assertEqual(len(list(session.scalars(select(InspectionRecord)))), 1)
@@ -338,7 +369,7 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         migrate_schema(path)
         with connection(path, True) as db:
             integrity(db)
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 10)
             self.assertEqual(db.execute('SELECT id,email,capcut_uid FROM accounts').fetchone(), (7,'old@example.test','uid1234'))
             self.assertEqual(db.execute('SELECT id,amount,receipt_id FROM payments').fetchone(), (9,22000,None))
             self.assertTrue(set(V8_INSPECTION_COLUMNS).issubset({r[1] for r in db.execute('PRAGMA table_info(account_inspections)')}))

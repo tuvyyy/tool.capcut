@@ -189,16 +189,16 @@ class TaskManager(QObject):
                     token.stopped.wait(0.12)
         except TaskCancelled:
             return 'CANCELLED', 'Tác vụ đã dừng tại bước kiểm tra.'
-        except TimeoutError:
-            return 'FAILED', 'Tác vụ vượt thời gian cho phép.'
+        except TimeoutError as error:
+            return 'FAILED', f'TIMEOUT · {str(error) or "Tác vụ vượt thời gian cho phép."}'
         except VerificationRequired as error:
-            return 'VERIFICATION_REQUIRED', str(error)
-        except RetryableInspectionError:
-            return 'FAILED', 'Nguồn dữ liệu tạm thời gián đoạn sau khi thử lại.'
+            return 'VERIFICATION_REQUIRED', f'{error.reason} · {error}'
+        except RetryableInspectionError as error:
+            return 'FAILED', f'SOURCE_UNAVAILABLE · {str(error) or "Nguồn dữ liệu tạm thời gián đoạn."}'
         except WorkflowError as error:
             return 'FAILED', str(error)
-        except Exception:
-            return 'FAILED', 'Không thể hoàn tất tác vụ kiểm tra.'
+        except Exception as error:
+            return 'FAILED', f'UNEXPECTED_ERROR · {type(error).__name__}'
 
     def perform(self, workspace, identifier, kind, token):
         token.checkpoint()
@@ -224,6 +224,8 @@ class TaskManager(QObject):
                 )
                 if observation.completeness == 'PARTIAL':
                     detail += ' Kết quả một phần.'
+                if observation.read_detail:
+                    detail += f' {observation.read_detail}.'
                 if kind == 'CHECK_CHECKOUT':
                     detail += f' Checkout {observation.checkout_read_status}.'
                 return 'SUCCESS', detail, observation

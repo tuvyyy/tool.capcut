@@ -1,5 +1,15 @@
 # AccRe V4 · Kiểm chứng tích hợp
 
+## Ổn định tích hợp sau baseline 01f8cff
+
+Đã lưu hạn chế checkout từ trace cũ cho hồ sơ có UID đã liên kết. Checkout của hồ sơ đó bị chặn trước khi tạo context, trong khi quyền đọc tài khoản được kiểm tra độc lập. Lượt checkout cũ có bằng chứng thông báo hạn chế của CapCut. HTTP 403/429, CAPTCHA/MFA và hết hạn phiên chưa được xác nhận trong trace đó.
+
+Background Engine có khóa profile chung giữa các tiến trình, cleanup theo vòng đời context và lưu mã lỗi. Kết quả đọc hợp lệ trước đó được bảo toàn và đánh dấu STALE sau lỗi, kèm thời điểm và nguyên nhân. UI khẩn cấp có thao tác gỡ rõ ràng do người dùng thực hiện, tách lý do khóa với ngân sách.
+
+Đã kiểm tra hai hồ sơ hiện có. Một hồ sơ Free có phiên hợp lệ, hồ sơ còn lại chưa xác nhận được phiên Pro và chuyển về trang công khai. Đọc dữ liệu thuê bao trả phí vẫn NOT_RUN. Luồng MainWindow qua worker đến SQLite và bảng đã được kiểm chứng với nguồn Live trên bản sao database, trả SUCCESS với dữ liệu một phần. Database chính giữ Dừng khẩn cấp.
+
+[Phân loại bằng chứng, kiểm chứng vòng đời và kết quả Live](docs/background-account-checker.md)
+
 ## Subscription và checkout Live sau baseline f19f57e
 
 Đã đọc Free Current plan và UID khớp liên kết bằng Edge headless trên một tài khoản thật. Subscription Inspector hiện phân biệt NONE_ACTIVE/PASS trong phạm vi CapCut Web với UNKNOWN/PARTIAL khi thiếu nguồn đọc. Ngày hiệu lực và gia hạn của gói trả phí chưa được thử do tài khoản đang Free.

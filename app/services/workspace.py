@@ -75,14 +75,28 @@ class Workspace:
 
     def latest_inspections(self):
         with self.db.read() as session:
-            ranked = select(TaskRecord.id, func.row_number().over(
-                partition_by=TaskRecord.account_id,
-                order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())
-            ).label('rank')).where(TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT'})).subquery()
-            rows = session.scalars(select(InspectionRecord).join(
-                TaskRecord, TaskRecord.id == InspectionRecord.task_id).join(ranked, ranked.c.id == TaskRecord.id)
-                .where(ranked.c.rank == 1, TaskRecord.status == 'SUCCESS'))
+            latest = select(func.max(InspectionRecord.id).label('id')).group_by(InspectionRecord.account_id).subquery()
+            rows = list(session.scalars(select(InspectionRecord).join(latest, latest.c.id == InspectionRecord.id)))
+            ranked = select(TaskRecord.id, TaskRecord.account_id, TaskRecord.status, TaskRecord.detail,
+                            func.row_number().over(partition_by=TaskRecord.account_id,
+                                order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())).label('rank')
+                            ).where(TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT'})).subquery()
+            attempts = {row.account_id: row for row in session.execute(select(ranked).where(ranked.c.rank == 1))}
+            for record in rows:
+                attempt = attempts.get(record.account_id)
+                record.is_stale = bool(attempt and (attempt.id != record.task_id or attempt.status != 'SUCCESS'))
+                record.latest_attempt_detail = attempt.detail if record.is_stale else ''
             return {record.account_id: record for record in rows}
+
+    def record_checkout_restriction(self, account_id, observed_uid, evidence):
+        """Record an identified account's restriction from an existing execution trace."""
+        with self.db.write() as session:
+            account = get(session, Account, account_id)
+            if not observed_uid or observed_uid != account.capcut_uid:
+                raise WorkflowError('Cần UID đã liên kết để ghi hạn chế checkout từ bằng chứng cũ.')
+            account.checkout_access_status = 'RESTRICTED'
+            account.checkout_access_reason = 'CAPCUT_ACCOUNT_SECURITY_RESTRICTION'
+            log(session, 'Checkout access', required_evidence(evidence), 'WARNING', account_id=account_id)
 
     def activities(self, limit=250):
         with self.db.read() as session:
@@ -403,6 +417,8 @@ class Workspace:
             return self._begin_payment(session, payment, account, True, approved_amount, approved_revision)
 
     def _begin_payment(self, session, payment, account, manual, approved_amount, approved_revision):
+        if not account.demo and account.checkout_access_status == 'RESTRICTED':
+            raise WorkflowError('CHECKOUT_RESTRICTED · Tài khoản đang bị CapCut hạn chế checkout.')
         if payment.status != 'QUEUED' or manual == payment.demo:
             raise WorkflowError('Giao dịch không còn ở hàng đợi hoặc sai chế độ xử lý.')
         self._check_offer(account)
@@ -609,7 +625,8 @@ class Workspace:
             free_count, pro_count, offer_count = len(accounts) - len(pro), len(pro), len(available)
         else:
             inspections = self.latest_inspections() if inspections is None else inspections
-            observed = [inspections[a.id] for a in accounts if a.id in inspections]
+            observed = [inspections[a.id] for a in accounts if a.id in inspections
+                        and not getattr(inspections[a.id], 'is_stale', False)]
             free_count = sum(item.membership == 'FREE' for item in observed)
             pro_count = sum(item.membership == 'PRO' for item in observed)
             offer_count = sum(item.promotion == 'FOUND' for item in observed)

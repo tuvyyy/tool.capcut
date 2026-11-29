@@ -232,7 +232,7 @@ class MainWindow(QMainWindow):
         self.pause = button('Tạm dừng', self.tasks.pause)
         self.resume = button('Tiếp tục', self.tasks.resume)
         self.stop = button('Dừng', self.tasks.stop)
-        self.emergency_button = button('Dừng khẩn cấp', self.enable_emergency)
+        self.emergency_button = button('Dừng khẩn cấp', self.toggle_emergency)
         self.emergency_button.setObjectName('emergency')
         self.recover_button = button('Khôi phục hàng', self.recover_tasks, tip='Tiếp tục tác vụ kiểm tra đã lưu.')
         for control in (self.start, self.pause, self.resume, self.stop, self.emergency_button, self.recover_button):
@@ -400,9 +400,11 @@ class MainWindow(QMainWindow):
             self.rendering = False
             risk = stats.get('renewal_blocks', 0)
             finance_alert = stats.get('block') or (stats.get('budget_lock') if not self.demo and stats.get('total') else '')
-            self.risk_hint.setText(f'{risk} tài khoản đã thanh toán đang chờ xác minh tắt gia hạn. Giao dịch mới đang bị khóa.'
-                                   if risk else finance_alert or '')
-            self.risk_hint.setVisible(bool(risk or finance_alert))
+            self.risk_hint.setText('Dừng khẩn cấp đang bật. Bấm Gỡ dừng khẩn cấp để chủ động khôi phục.'
+                                  if stats.get('emergency') else
+                                  f'{risk} tài khoản đã thanh toán đang chờ xác minh tắt gia hạn. Giao dịch mới đang bị khóa.'
+                                  if risk else finance_alert or '')
+            self.risk_hint.setVisible(bool(stats.get('emergency') or risk or finance_alert))
             if risk and self.demo not in self.renewal_notified:
                 self.renewal_notified.add(self.demo)
                 self.notice(f'Kiểm tra {risk} gói đã thanh toán đang chờ xác minh hủy gia hạn.', True)
@@ -813,10 +815,14 @@ class MainWindow(QMainWindow):
         no_accounts = not self.summary.get('total') if batch else (
             self.table.proxy.rowCount() == 0 or self.filter.currentData() == 'archived')
         start_block = ('Đợi công việc hiện tại hoàn tất.' if busy or self.job_active else
-                       'Gỡ dừng khẩn cấp trước khi chạy.' if self.summary.get('emergency') else
+                       'Dừng khẩn cấp đang bật. Bấm Gỡ dừng khẩn cấp để khôi phục.' if self.summary.get('emergency') else
                        'Chọn tác vụ trước khi bắt đầu.' if self.kind.currentData() is None else
                        'Danh sách chưa có tài khoản đang theo dõi.' if no_accounts else '')
         self.start.setEnabled(not start_block)
+        emergency = bool(self.summary.get('emergency'))
+        self.emergency_button.setText('Gỡ dừng khẩn cấp' if emergency else 'Dừng khẩn cấp')
+        self.emergency_button.setToolTip('Khôi phục theo thao tác của người dùng. Ngân sách vẫn được kiểm tra riêng.'
+                                        if emergency else 'Dừng phân công tác vụ và khóa giao dịch mới.')
         self.start.setToolTip(start_block or ('Kiểm tra các tài khoản Live đang hoạt động.' if batch else
                                              'Chạy tác vụ cho các tài khoản đang chọn hoặc đang hiển thị.'))
         self.pause.setEnabled(state == 'RUNNING')
@@ -871,6 +877,12 @@ class MainWindow(QMainWindow):
         self.drawer.dismiss()
         self.background(lambda: seed_demo(service), lambda number: self.saved(f'Đã nạp {number} tài khoản mẫu.'))
 
+    def toggle_emergency(self):
+        if self.workspace.settings().emergency:
+            self.clear_emergency()
+        else:
+            self.enable_emergency()
+
     def enable_emergency(self):
         def stop():
             self.tasks.stop()
@@ -888,7 +900,7 @@ class MainWindow(QMainWindow):
             for service in self.workspaces.values():
                 service.emergency(False)
             self.summary['emergency'] = False
-            self.show_settings()
+            self.refresh_data()
         self.run(clear, 'Đã gỡ dừng khẩn cấp.')
 
     def backup_data(self):

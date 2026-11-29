@@ -1,5 +1,27 @@
 # Kết quả kiểm thử AccRe
 
+## Ổn định tích hợp Live sau baseline 01f8cff
+
+Regression qua build.bat chạy 91 ca trong 59,976 giây, 90 PASS và một skip Edge native theo cấu hình. Kiểm thử bổ sung xác nhận khóa profile giữa hai handle và hai tiến trình Windows, giải phóng khóa sau khi tiến trình kết thúc, cleanup khi khởi động/đọc lỗi, chặn hồ sơ có hạn chế checkout trước khi tạo browser, giữ kết quả cũ với nhãn STALE, phân biệt HTTP 403/429 với thông báo hạn chế và thao tác gỡ khẩn cấp qua nút UI.
+
+EXE chính thức tại dist/AccRe-CapCut-Manager-V4.3.exe đã cập nhật qua build.bat. Cả smoke-test và browser-smoke trên chính EXE đã thay thế trả mã 0. Bản trước nằm tại data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-121421-fdeca954.exe. SHA-256 bản mới là 497503471BA589203A0BDE0A148072BC48A66520C123997309F8C32E425BE86A.
+
+| Kiểm chứng | Kết quả |
+|---|---|
+| Nguyên nhân checkout cũ | CONFIRMED hạn chế tài khoản qua thông báo CapCut sau Upgrade. Phiên/UID đã đọc được. HTTP 403/429, CAPTCHA/MFA và hết hạn phiên ở lượt đó chưa được xác nhận |
+| Checkout mới trên hồ sơ bị hạn chế | NOT_RUN. Đã lưu RESTRICTED từ trace cũ với UID liên kết và audit nguồn lịch sử |
+| Hồ sơ Pro hiện có | Chưa tìm được phiên Pro hợp lệ. Có hai hồ sơ Live. Hồ sơ thứ nhất đã quan sát Free, hồ sơ thứ hai timeout ở lượt provider, sau đó trả HTTP 200 và chuyển về trang công khai khi kiểm tra điều hướng |
+| MainWindow → TaskManager → CapCutLiveProvider → TaskStore → SQLite → Account Table | PASS với nguồn CapCut thật và bản sao SQLite. Một tác vụ SUCCESS, hiển thị Miễn phí, có dữ liệu tự lưu, không stale, kết quả một phần với subscription_state UNKNOWN |
+| Khẩn cấp trong database chính | Vẫn bật. Chỉ bản sao kiểm chứng tắt emergency và giới hạn hồ sơ có phiên hợp lệ |
+| Migration v9 → v10 | PASS trên bản sao Live và Simulation. Toàn bộ giá trị cột gốc giữ nguyên, integrity/foreign keys đạt |
+| Subscription trả phí, Payment và Cancellation Live | NOT_RUN. Thiếu phiên Pro hợp lệ và nguồn/giao dịch/hành động được phép để kiểm chứng |
+
+Các thay đổi source chính gồm app/services/profile_lease.py và phần tích hợp vào Browser, BrowserProcess, CapCutLiveProvider. TaskStore, Workspace, Account Table, chi tiết và export giữ dữ liệu đọc cũ cùng nguyên nhân thất bại. Account/schema v10 thêm khóa checkout. MainWindow có nút khẩn cấp đổi chức năng theo trạng thái. Các phép đọc không ghi giá hoặc kết quả bằng tay.
+
+Đã đối chiếu lại source browserContext.ts của Playwright về close promise và trạng thái closing/closed. Tham khảo này được dùng để giữ khóa đến khi context đóng thực tế. Phần khóa Windows và kiểm soát nghiệp vụ được viết trong AccRe bằng thư viện hiện có.
+
+[Phân loại bằng chứng và các giới hạn Live](docs/background-account-checker.md)
+
 ## Subscription và checkout Live sau baseline f19f57e
 
 Build qua build.bat chạy 86 ca trong 80,611 giây, 85 PASS và một skip Edge native theo cấu hình. Bộ kiểm thử nghiệp vụ subscription/checkout có 17 ca và chạy lại đạt sau chỉnh hợp đồng dữ liệu. Các ca mới kiểm tra Free Current plan, Pro còn thiếu thông tin, card nâng cấp, thông báo hạn chế trước/sau Upgrade và ánh xạ kết quả một phần.

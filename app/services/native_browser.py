@@ -7,6 +7,7 @@ import win32event
 import win32gui
 import win32job
 import win32process
+from app.services.profile_lease import ProfileLease
 
 
 class BrowserProcess:
@@ -14,14 +15,18 @@ class BrowserProcess:
 
     def __init__(self, executable, profile, url):
         self.executable, self.profile = executable, profile
-        self.job = win32job.CreateJobObject(None, f'Local\\AccRe-{uuid4().hex}')
+        self.lease = ProfileLease(profile)
+        self.lease.__enter__()
         try:
+            self.job = win32job.CreateJobObject(None, f'Local\\AccRe-{uuid4().hex}')
             limits = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
             limits['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, limits)
             self.handle, self.pid = self._launch(url)
         except Exception:
-            self.job.Close()
+            if hasattr(self, 'job'):
+                self.job.Close()
+            self.lease.close()
             raise
 
     def _launch(self, url):
@@ -94,5 +99,8 @@ class BrowserProcess:
         win32job.TerminateJobObject(self.job, 1)
 
     def dispose(self):
-        self.handle.Close()
-        self.job.Close()
+        try:
+            self.handle.Close()
+            self.job.Close()
+        finally:
+            self.lease.close()

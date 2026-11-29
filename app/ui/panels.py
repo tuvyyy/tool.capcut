@@ -147,8 +147,15 @@ class Drawer(QScrollArea):
         layout = self.create('Chi tiết tài khoản', 'detail', account.id)
         layout.addWidget(label(account.email, 'sectionTitle', True))
         layout.addWidget(label(f'#{account.id} · {status(account.state)} · {account.platform}', 'muted', True))
+        if not account.demo and account.checkout_access_status == 'RESTRICTED':
+            layout.addWidget(label('Checkout bị CapCut hạn chế · phiên đăng nhập được kiểm tra riêng.',
+                                   'warning', True))
         if item.inspection:
             read = item.inspection
+            if item.is_stale:
+                layout.addWidget(label(
+                    f'Dữ liệu cũ · {time_text(read.checked_at, True)} · '
+                    f'{getattr(read, "latest_attempt_detail", "")}', 'warning', True))
             layout.addWidget(label(
                 f'Subscription {read.subscription_state} · {read.subscription_read_status}'
                 f' · Checkout {read.checkout_read_status}', 'muted', True))

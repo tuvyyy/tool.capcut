@@ -11,6 +11,7 @@ from app.core.state_machine import Platform, WorkflowError
 from app.providers.subscription_provider import parse_subscription_fields
 from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
 from app.services.browser import ACTIVE as BROWSER_ACTIVE, Browser
+from app.services.profile_lease import ProfileLease
 from tools.background_account_checker import (
     DEFAULT_CAPCUT_URL,
     empty_steps,
@@ -67,7 +68,8 @@ def map_checker_output(account, raw):
     if status == 'VERIFICATION_REQUIRED':
         raise VerificationRequired('CAPTCHA')
     if status == 'ACCESS_DENIED':
-        raise VerificationRequired('ACCESS_DENIED')
+        code = raw.get('http_status')
+        raise VerificationRequired(f'HTTP_{code}' if code in (403, 429) else 'ACCESS_DENIED')
     if status == 'IDENTITY_MISMATCH':
         raise VerificationRequired('SECURITY')
     if status == 'NAVIGATION_TIMEOUT':
@@ -161,6 +163,8 @@ def map_checker_output(account, raw):
         purchase_price=purchase_int, completeness=completeness, **subscription,
         checkout_read_status=(raw.get('checkout') or {}).get('status', 'NOT_RUN'),
         checkout_reason=(raw.get('checkout') or {}).get('reason', ''),
+        read_detail=('MODAL_READ_FAILED' if raw.get('price_error') else
+                     'MODAL_PRICE_NOT_VISIBLE' if not raw.get('price_source') else ''),
     )
     return inspection.checked(account.email, expected_uid=expected_uid)
 
@@ -197,11 +201,17 @@ class CapCutLiveProvider:
         return self._inspect(account, token, checkout=False)
 
     def inspect_checkout(self, account, token) -> AccountInspection:
+        if getattr(account, 'checkout_access_status', '') == 'RESTRICTED':
+            raise VerificationRequired('CHECKOUT_RESTRICTED')
         return self._inspect(account, token, checkout=True)
 
     def _inspect(self, account, token, *, checkout):
         token.checkpoint()
         profile_dir = self._resolve_profile(account)
+        with ProfileLease(profile_dir):
+            return self._inspect_locked(account, token, profile_dir, checkout=checkout)
+
+    def _inspect_locked(self, account, token, profile_dir, *, checkout):
         executable = self._resolve_executable()
         steps = empty_steps()
 
@@ -243,8 +253,8 @@ class CapCutLiveProvider:
             finally:
                 try:
                     context.close()
-                except PlaywrightError:
-                    pass
+                except PlaywrightError as error:
+                    raise WorkflowError('BROWSER_CLOSE_FAILED · Không xác nhận được context đã đóng.') from error
 
         token.checkpoint()
         return map_checker_output(account, raw)

@@ -537,7 +537,11 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         trusted = bool(uid) and ((expected_uid and uid == expected_uid) or
                                 (not expected_uid and match_type == "EXACT"))
         if trusted:
-            details["checkout"] = read_capcut_checkout(page, timeout_ms, checkpoint=checkpoint)
+            try:
+                details["checkout"] = read_capcut_checkout(page, timeout_ms, checkpoint=checkpoint)
+            except Error:
+                details["checkout"] = {"status": "FAILED", "scope": "UNKNOWN",
+                                       "reason": "CHECKOUT_DOM_READ_FAILED"}
         else:
             details["checkout"] = {"status": "NOT_RUN", "scope": "UNKNOWN",
                                    "reason": "IDENTITY_NOT_VERIFIED_FOR_CHECKOUT"}
@@ -567,7 +571,11 @@ CHECKOUT_GUARD = """() => {
     const login = [...document.querySelectorAll('[role="dialog"]')].some(
         e => e.checkVisibility() && /^(sign in|log in|đăng nhập)$/im.test(e.innerText || '')
     );
-    return {security, captcha, login};
+    const mfa = [...document.querySelectorAll('[role="dialog"]')].some(
+        e => e.checkVisibility() &&
+        /two.factor authentication|two.step verification|multi.factor authentication|xác thực hai bước|xác thực nhiều bước/i.test(e.innerText || '')
+    );
+    return {security, captcha, login, mfa};
 }"""
 
 
@@ -579,6 +587,8 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
                     "reason": "CAPCUT_ACCOUNT_SECURITY_RESTRICTION"}
         if signals["captcha"]:
             return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "CAPTCHA"}
+        if signals.get("mfa"):
+            return {"status": "VERIFICATION_REQUIRED", "scope": "UNKNOWN", "reason": "MFA"}
         if signals["login"]:
             return {"status": "NEEDS_LOGIN", "scope": "UNKNOWN", "reason": "CHECKOUT_SIGN_IN"}
         return None
@@ -593,22 +603,58 @@ def read_capcut_checkout(page, timeout_ms, checkpoint=None):
     product = sections.filter(has=page.locator('.subscriptionProductSection-title',
                                               has_text=re.compile(r'^Pro$')))
     entry = product.get_by_role('button', name='Upgrade', exact=True)
-    if entry.count() != 1 or not entry.is_visible():
+    if entry.count() > 1:
+        return {"status": "FAILED", "scope": "UNKNOWN", "reason": "AMBIGUOUS_UPGRADE_SELECTOR"}
+    if entry.count() == 0 or not entry.is_visible():
         return {"status": "NOT_VISIBLE", "scope": "UNKNOWN", "reason": "UPGRADE_ENTRY_NOT_VISIBLE"}
+    navigation_status = []
+    initial_origin = origin(page.url)
+    entry_clicked = False
+
+    def document_response(response):
+        if (response.request.resource_type == 'document' and response.frame == page.main_frame):
+            navigation_status.append(response.status)
+
+    def navigation_denial():
+        code = navigation_status[-1] if navigation_status else None
+        if code in (403, 429):
+            return {"status": "ACCESS_DENIED", "scope": "UNKNOWN", "reason": f"HTTP_{code}"}
+        if code == 401:
+            return {"status": "NEEDS_LOGIN", "scope": "UNKNOWN", "reason": "HTTP_401"}
+        return None
+
+    page.on('response', document_response)
     try:
         entry.click(timeout=min(timeout_ms, 5_000))
+        entry_clicked = True
         signals = _wait_cancellable(
             page, f"() => {{ const s = ({CHECKOUT_GUARD})(); return "
-            "(s.security || s.captcha || s.login) ? s : false; }",
+            "(s.security || s.captcha || s.login || s.mfa) ? s : false; }",
             min(timeout_ms, 5_000), checkpoint=checkpoint,
         )
     except TimeoutError:
+        denied = navigation_denial()
+        if denied:
+            return denied
+        if not entry_clicked:
+            return {"status": "FAILED", "scope": "UNKNOWN", "reason": "UPGRADE_ENTRY_TIMEOUT"}
         signals = page.evaluate(CHECKOUT_GUARD)
-    except Error:
-        return {"status": "FAILED", "scope": "UNKNOWN", "reason": "CHECKOUT_DOM_READ_FAILED"}
+    except Error as error:
+        denied = navigation_denial()
+        if denied:
+            return denied
+        network = re.search(r'net::ERR_[A-Z0-9_]+', str(error))
+        return {"status": "FAILED", "scope": "UNKNOWN",
+                "reason": network[0] if network else "CHECKOUT_DOM_READ_FAILED"}
+    finally:
+        page.remove_listener('response', document_response)
+    denied = navigation_denial()
+    if denied:
+        return denied
     blocked = guarded_result(signals)
     return blocked or {"status": "PARTIAL", "scope": "UNKNOWN",
-                       "reason": "FINAL_CHECKOUT_SOURCE_NOT_VERIFIED"}
+                       "reason": "CHECKOUT_ORIGIN_CHANGED" if origin(page.url) != initial_origin
+                       else "FINAL_CHECKOUT_SOURCE_NOT_VERIFIED"}
 
 
 def read_account(page, url, selectors, expected_identity, timeout_ms):

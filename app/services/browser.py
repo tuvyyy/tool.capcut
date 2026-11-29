@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from app.core.security import normalize_email
 from app.core.state_machine import Platform, WorkflowError
 from app.services.native_browser import BrowserProcess
+from app.services.profile_lease import ProfileLease
 
 
 ACCOUNT_URL = 'https://www.capcut.com/'
@@ -43,6 +44,7 @@ class Browser(QObject):
         self.playwright = None
         self.startup_lock = None
         self.contexts = {}
+        self.profile_leases = {}
         self.native = {}
         self.identity = {}
         self.identity_context = {}
@@ -247,11 +249,18 @@ class Browser(QObject):
         if not current:
             executable = self._executable()
             self.profile_root.mkdir(parents=True, exist_ok=True)
-            context = await package.chromium.launch_persistent_context(
-                self.profile_root / key, executable_path=executable, headless=not visible,
-                chromium_sandbox=True, timeout=timeout * 1000)
+            lease = ProfileLease(self.profile_root / key)
+            lease.__enter__()
+            try:
+                context = await package.chromium.launch_persistent_context(
+                    self.profile_root / key, executable_path=executable, headless=not visible,
+                    chromium_sandbox=True, timeout=timeout * 1000)
+            except BaseException:
+                lease.close()
+                raise
+            self.profile_leases[identifier] = lease
             self.contexts[identifier] = (context, visible)
-            context.on('close', lambda *_: self._context_closed(identifier, context))
+            context.on('close', lambda *_: self._context_closed(identifier, context, lease))
             context.on('page', lambda page: self._watch(identifier, context, page))
             for page in context.pages:
                 self._watch(identifier, context, page)
@@ -333,7 +342,11 @@ class Browser(QObject):
             if current and current[0] is context:
                 await self._close_context(identifier, terminal)
 
-    def _context_closed(self, identifier, context):
+    def _context_closed(self, identifier, context, lease=None):
+        if lease:
+            lease.close()
+            if self.profile_leases.get(identifier) is lease:
+                self.profile_leases.pop(identifier, None)
         current = self.contexts.get(identifier)
         if current and current[0] is context:
             self.contexts.pop(identifier, None)
@@ -412,6 +425,9 @@ class Browser(QObject):
                 await asyncio.gather(*self.monitors, return_exceptions=True)
             if self.playwright:
                 await asyncio.wait_for(self.playwright.stop(), 8)
+            for lease in self.profile_leases.values():
+                lease.close()
+            self.profile_leases.clear()
         finally:
             self.loop.call_soon(self.loop.stop)
 

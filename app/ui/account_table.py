@@ -34,6 +34,7 @@ class AccountRow:
     sort: tuple
     search: str
     inspection: object | None = None
+    is_stale: bool = False
 
 
 def _source_summary(result):
@@ -54,8 +55,8 @@ def build_rows(accounts, payments, tasks, inspections=None):
         payment = payments.get(account.id)
         pay_status = payment.status if payment is not None else '—'
         task = tasks.get(account.id)
-        if task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS':
-            result = None
+        stale = bool(result and (getattr(result, 'is_stale', False) or
+                     (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS')))
         cancellation = cancellation_label(account)
         attention = cancellation in {'Cần xác minh', 'Đang bật', 'Chưa rõ'} or pay_status in RECONCILE or account.state in FAILURES
         checked = max(filter(None, (account.checked_at, account.offer_checked_at, account.renewal_checked_at)), default=None)
@@ -86,6 +87,9 @@ def build_rows(accounts, payments, tasks, inspections=None):
                 identity_display = result.identity_level or 'UNKNOWN'
                 if result.renewal_status in {'ON', 'OFF'}:
                     cancellation = status(result.renewal_status)
+                if stale:
+                    check = f'Dữ liệu cũ · {check}'
+                    source_display = f'Cũ · {source_display}'
         expires_text = date_text(expires) if expires else ('UNKNOWN' if not account.demo and result else '—')
         acct_status = 'Lưu trữ' if account.archived else status(account.status)
         values = ('', num, account.email, acct_status, check, quote_money(price, currency),
@@ -100,7 +104,7 @@ def build_rows(accounts, payments, tasks, inspections=None):
                        checked.isoformat() if checked else '', '', '',
                        plan_name, currency_display, period_display, source_display, identity_display)
         search = f'{account.email} {account.notes} {account.tags} {plan_name} {identity_display}'.casefold()
-        rows.append(AccountRow(account, payment, task, offer, attention, values, sort_values, search, result))
+        rows.append(AccountRow(account, payment, task, offer, attention, values, sort_values, search, result, stale))
     return rows
 
 
@@ -156,9 +160,12 @@ class AccountModel(RowsModel):
         if state == 'OPEN':
             return status(identity) if tooltip else SESSION_LABELS[identity]
         if state == 'CLOSED':
-            if item.task and item.task[0] == 'VERIFICATION_REQUIRED':
+            if (item.task and item.task[0] == 'VERIFICATION_REQUIRED' and not (
+                    item.task[1] == 'CHECK_CHECKOUT' and item.account.checkout_access_status == 'RESTRICTED')):
                 return 'Cần xác minh phiên (tác vụ nền)' if tooltip else 'Cần xác minh phiên'
             if item.inspection and getattr(item.inspection, 'session_status', 'UNKNOWN') != 'UNKNOWN':
+                if item.is_stale:
+                    return 'Phiên đọc trước · dữ liệu cũ'
                 label = status(item.inspection.session_status)
                 return f'{label} · {time_text(item.inspection.checked_at, True)}' if tooltip else label
         return status(state)
@@ -183,7 +190,7 @@ class AccountModel(RowsModel):
                 return QColor(self.colors['accent'])
             found = (item.offer == OfferState.OFFER_AVAILABLE if item.account.demo else
                      item.inspection is not None and item.inspection.promotion == 'FOUND')
-            if (column == 4 and found) or (column == 9 and item.text[column] == 'Đã tắt'):
+            if (column == 4 and found and not item.is_stale) or (column == 9 and item.text[column] == 'Đã tắt'):
                 return QColor(self.colors['teal'])
             if (column == 9 and item.account.renewal_status == 'ON') or (column == 8 and item.account.state in FAILURES):
                 return QColor(self.colors['danger'])
@@ -194,7 +201,8 @@ class AccountModel(RowsModel):
             if column == 11 and item.task:
                 return f'{status(item.task[1])} · {task_status(*item.task[:2])}'
             if column == 4 and not item.account.demo:
-                return (f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}' if item.inspection else
+                return (f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}\n'
+                        f'{getattr(item.inspection, "latest_attempt_detail", "")}' if item.inspection else
                         'Chưa có kết quả tự động cho tài khoản.')
             if column == 5 and not item.account.demo and item.inspection:
                 scope = status(item.inspection.price_scope)

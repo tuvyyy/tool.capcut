@@ -42,7 +42,7 @@ class TaskStore:
                 wanted = identifiers[offset:offset + 400]
                 active = set(session.scalars(select(Account.id).where(Account.id.in_(wanted), Account.archived.is_(False))))
                 pending = set(session.scalars(select(TaskRecord.account_id).where(
-                    TaskRecord.account_id.in_(wanted), TaskRecord.kind == kind, TaskRecord.status.in_((*WAITING, 'RUNNING')))))
+                    TaskRecord.account_id.in_(wanted), TaskRecord.status.in_((*WAITING, 'RUNNING')))))
                 rows.extend((str(uuid4()), identifier, kind) for identifier in wanted if identifier in active - pending)
             if rows:
                 session.execute(insert(TaskRecord), [
@@ -99,6 +99,10 @@ class TaskStore:
                 elif account.capcut_uid and inspection.account_uid and account.capcut_uid != inspection.account_uid:
                     status, detail = 'VERIFICATION_REQUIRED', 'ID tài khoản CapCut không khớp hồ sơ đã liên kết.'
                 else:
+                    if (inspection.checkout_read_status == 'ACCESS_DENIED' and
+                            inspection.checkout_reason == 'CAPCUT_ACCOUNT_SECURITY_RESTRICTION'):
+                        account.checkout_access_status = 'RESTRICTED'
+                        account.checkout_access_reason = inspection.checkout_reason
                     if inspection.account_uid and not account.capcut_uid and inspection.identity_level == 'EXACT':
                         account.capcut_uid = inspection.account_uid
                     session.add(InspectionRecord(

@@ -461,6 +461,23 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(workspace.account(record.id).renewal_status, 'UNVERIFIED')
             self.assertEqual(workspace.renewal_history(record.id), [])
 
+    def test_emergency_button_restores_reads_only_on_user_click_with_budget_still_locked(self):
+        service = self.workspaces[False]
+        service.add_accounts([('emergency@example.test', '')])
+        service.emergency(True)
+        self.window.refresh_data()
+        self.assertTrue(until(lambda: self.window.read_job is None))
+        self.assertFalse(self.window.start.isEnabled())
+        self.assertIn('Dừng khẩn cấp', self.window.start.toolTip())
+        self.assertEqual(self.window.emergency_button.text(), 'Gỡ dừng khẩn cấp')
+        self.assertTrue(service.settings().emergency)
+        self.window.emergency_button.click()
+        self.assertTrue(until(lambda: self.window.read_job is None))
+        self.assertFalse(service.settings().emergency)
+        self.assertEqual(service.settings().daily_budget, 0)
+        self.assertTrue(self.window.start.isEnabled())
+        self.assertEqual(self.window.emergency_button.text(), 'Dừng khẩn cấp')
+
     def test_emergency_when_checkout_is_open_preserves_reserved_amount(self):
         workspace = self.window.workspace
         workspace.add_accounts([('hold@example.org', '')])

@@ -8,7 +8,7 @@ from uuid import uuid4
 from app.core.state_machine import WorkflowError
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -52,6 +52,11 @@ V9_INSPECTION_COLUMNS = {
     'subscription_read_status': "VARCHAR(16) NOT NULL DEFAULT 'NOT_RUN'",
     'checkout_read_status': "VARCHAR(24) NOT NULL DEFAULT 'NOT_RUN'",
     'checkout_reason': "VARCHAR(120) NOT NULL DEFAULT ''",
+}
+
+V10_ACCOUNT_COLUMNS = {
+    'checkout_access_status': "VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'",
+    'checkout_access_reason': "VARCHAR(120) NOT NULL DEFAULT ''",
 }
 
 
@@ -115,6 +120,8 @@ def migrate_schema(path):
             tables['accounts'] = tables.get('accounts', {}) | (V3_COLUMNS if version < 3 else {}) | (
                 V4_COLUMNS if version < 4 else {}) | (V5_COLUMNS if version < 5 else {}) | (
                 V7_ACCOUNT_COLUMNS if version < 7 else {})
+            if version < 10:
+                tables['accounts'].update(V10_ACCOUNT_COLUMNS)
             has_inspections = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspections'"
             ).fetchone()
