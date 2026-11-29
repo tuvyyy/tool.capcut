@@ -1,5 +1,43 @@
 # Kết quả kiểm thử AccRe
 
+## Sửa onboarding và Background Checker sau baseline 5c48087
+
+Ngày 29/11/2026, regression cuối qua build.bat chạy 99 ca trong 78,095 giây, 98 PASS và một skip Edge native theo cấu hình. Tám ca mới kiểm chứng migration v10, nhiều hồ sơ với trạng thái phiên khác nhau, timeout đúng phase, cleanup kéo dài, setup đóng trước khi reuse headless, xử lý lỗi lưu không để RUNNING cả SQLite và bộ đếm worker, redirect công khai và SSR overlay bằng trình duyệt thật trên fixture. Fixture không được tính là bằng chứng nhiều tài khoản CapCut Live.
+
+Nguyên nhân thực tế đã tách riêng. Hồ sơ #1 có phiên hợp lệ nhưng SSR skeleton chặn click avatar. Hồ sơ #2 có profile và cookie nhưng redirect HTTP 200 về trang công khai, không có bằng chứng đăng nhập hợp lệ. Bộ đọc nay chọn avatar đã hydrate và trả NEEDS_LOGIN tại SESSION_CHECKED khi có redirect công khai. Lượt thử timeout 25 giây còn phát hiện dữ liệu hợp lệ bị loại vì đóng Edge chậm. Đã giữ quan sát validate đúng deadline trong lúc vẫn chờ context đóng thành công.
+
+**Nghiệm thu cuối trên SQLite chính sau cập nhật EXE** dùng MainWindow từ đúng source đã build, kích hoạt tín hiệu click nút Bắt đầu và cấu hình sẵn có. Hồ sơ #1 SUCCESS/SESSION_VALID trong 20.616 ms, Free/PARTIAL, UID khớp, quan sát mới được lưu và bảng hiển thị Miễn phí. Hồ sơ #2 NEEDS_LOGIN/NOT_AUTHENTICATED trong 10.440 ms, bước lỗi SESSION_CHECKED, bảng Chưa xác minh. Worker kết thúc với SUCCESS=1, NEEDS_LOGIN=1. Không công nhận hai phiên đã đăng nhập. Giá ở lượt này UNKNOWN. JSON tại `data/onboarding-production-result.json`.
+
+Trong lượt chính, #1 tải trang 969 ms, kiểm tra phiên 1.125 ms, danh tính 13.797 ms, gói 3.014 ms, đóng context 1.030 ms. #2 tải trang 1.000 ms, xác định chưa đăng nhập 6.359 ms và đóng context 2.421 ms. Cả hai dùng Edge, mỗi task chỉ một attempt. Đã đối chiếu mọi bản ghi có sẵn trong chín bảng của cả hai SQLite sau migration và chạy thật, không mất hoặc sửa giá trị cột cũ. Metadata phiên và các task/quan sát/log mới là dữ liệu bổ sung. Integrity/foreign keys đạt, emergency=false và khóa checkout giữ nguyên.
+
+| Nghiệm thu hai profile thật qua MainWindow trên bản sao SQLite, hai worker, timeout đọc 25 giây | Hồ sơ #1 | Hồ sơ #2 |
+|---|---|---|
+| Phiên / task | SESSION_VALID / SUCCESS | NOT_AUTHENTICATED / NEEDS_LOGIN |
+| Danh tính | MASKED_EMAIL, UID khớp đã liên kết | Không đọc được, không gắn UID |
+| Gói / mức đầy đủ | Free / PARTIAL | Chưa xác minh |
+| Giá trong lượt chốt | UNKNOWN | Không đọc |
+| Bước lỗi | Không | SESSION_CHECKED |
+| Tổng gồm cleanup | 27.883 ms | 27.040 ms |
+| Cleanup context | 4.217 ms | 18.859 ms |
+| Quan sát mới lưu SQLite / bảng | Có / Miễn phí | Không tạo kết quả giả / Chưa xác minh |
+
+Hồ sơ #2 đã được mở riêng bằng luồng thiết lập Edge, nhưng chưa quan sát được chủ tài khoản đăng nhập thành công trong khoảng chờ. Chưa thể kiểm chứng reuse headless sau đăng nhập của hồ sơ này hoặc công nhận nhiều phiên Live hợp lệ. Người dùng thực hiện đăng nhập lần đầu qua **Chi tiết → Thiết lập phiên đăng nhập**, AccRe tự đọc và lưu. Không cần nhập gói/giá/kết quả.
+
+Nguồn JSON đã bỏ email, UID và thông tin xác thực nằm ở `data/onboarding-ui-cleanup-fixed/result.json`. Có thể chạy lại bằng `tools/verify_background_onboarding.py` với thư mục kết quả mới. [Giai đoạn và thời gian từng hồ sơ](docs/background-account-checker.md).
+
+Schema v11 thêm metadata phiên và task phase. Đã migrate bản sao Live và Simulation, đối chiếu mọi giá trị cột gốc của chín bảng, integrity/foreign keys đều đạt. Bản chính giữ cờ Dừng khẩn cấp false do người dùng đã gỡ trước đó và khóa checkout RESTRICTED của hồ sơ #1. Không thực hiện checkout, giao dịch tiền thật hoặc hủy gói.
+
+| Source | Thay đổi nghiệp vụ |
+|---|---|
+| `read_capcut_account_ui` | Avatar ngoài SSR, deadline từng bước, phân biệt redirect đăng nhập với DOM không rõ, ưu tiên xác minh UID trước giá tùy chọn |
+| `CapCutLiveProvider.setup_session` / `_inspect_locked` | Thiết lập chủ tài khoản, đóng lưu profile, reuse headless cùng browser, xác thực kết quả trước cleanup |
+| `CancellationToken` / `TaskManager` | Stage/timing, NEEDS_LOGIN, giữ kết quả đã đọc đúng hạn, phát cập nhật từng hồ sơ |
+| `TaskStore` / `Workspace` / schema | Lưu trạng thái phiên và failure_stage, giữ dữ liệu STALE, giải quyết RUNNING khi worker lỗi |
+| `MainWindow` / chi tiết tài khoản / bảng | Nút thiết lập phiên, hiển thị trạng thái phiên và phase, tự nạp dữ liệu đã commit |
+| `update_release.ps1` | Smoke cả bản ứng viên trước thay và bản chính thức sau thay |
+
+EXE chính thức `dist/AccRe-CapCut-Manager-V4.3.exe` đã được cập nhật qua build.bat. Cả `--smoke-test` và `--browser-smoke` PASS trên bản ứng viên trước thay và trên đúng EXE đã thay. SHA-256 bản mới `4CB00C8CC86F0CE4E8E462890F7487435A970B52057AEFFDF6FBB6F25BAD06CC`. Rollback tại `data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-130806-778bced8.exe`. Không đổi tên/version hoặc xóa EXE lịch sử. Manifest source ứng dụng giữ nguyên trong suốt lượt build cuối.
+
 ## Ổn định tích hợp Live sau baseline 01f8cff
 
 Regression qua build.bat chạy 91 ca trong 59,976 giây, 90 PASS và một skip Edge native theo cấu hình. Kiểm thử bổ sung xác nhận khóa profile giữa hai handle và hai tiến trình Windows, giải phóng khóa sau khi tiến trình kết thúc, cleanup khi khởi động/đọc lỗi, chặn hồ sơ có hạn chế checkout trước khi tạo browser, giữ kết quả cũ với nhãn STALE, phân biệt HTTP 403/429 với thông báo hạn chế và thao tác gỡ khẩn cấp qua nút UI.

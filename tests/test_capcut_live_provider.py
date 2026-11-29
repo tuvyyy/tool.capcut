@@ -115,7 +115,7 @@ class CapCutLiveProviderTests(unittest.TestCase):
         token = CancellationToken(Event(), 10)
         with self.assertRaises(VerificationRequired) as ctx:
             provider.inspect(missing, token)
-        self.assertEqual(ctx.exception.reason, 'NEEDS_LOGIN')
+        self.assertEqual(ctx.exception.reason, 'PROFILE_NOT_CREATED')
 
         profile_dir = self.root / 'profiles' / openwin.profile_key
         profile_dir.mkdir(parents=True, exist_ok=True)
@@ -168,7 +168,7 @@ class CapCutLiveProviderTests(unittest.TestCase):
 
         # Expired & timed-out accounts did not stop the queue
         counts = manager.snapshot()[2]
-        self.assertEqual(counts, {'SUCCESS': 1, 'VERIFICATION_REQUIRED': 1, 'FAILED': 1})
+        self.assertEqual(counts, {'SUCCESS': 1, 'NEEDS_LOGIN': 1, 'FAILED': 1})
 
         # SQLite persisted inspection & bound capcut_uid
         inspections = self.workspace.latest_inspections()
@@ -267,7 +267,7 @@ class CapCutLiveProviderTests(unittest.TestCase):
             version = db.execute('PRAGMA user_version').fetchone()[0]
             acct_cols = {row[1] for row in db.execute('PRAGMA table_info(accounts)')}
             insp_cols = {row[1] for row in db.execute('PRAGMA table_info(account_inspections)')}
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 11)
         self.assertIn('capcut_uid', acct_cols)
         for col in ('session_status', 'identity_level', 'observed_identity', 'observed_name',
                     'account_uid', 'price_scope', 'expires_on', 'terms'):

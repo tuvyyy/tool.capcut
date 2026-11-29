@@ -37,9 +37,17 @@ class TaskCancelled(Exception):
 
 
 class CancellationToken:
-    def __init__(self, stopped, timeout):
+    def __init__(self, stopped, timeout, progress=None):
         self.stopped = stopped
         self.deadline = monotonic() + timeout
+        self.progress = progress
+        self.stage = ''
+        self.read_completed_at = None
+
+    def report(self, stage, **values):
+        self.stage = stage
+        if self.progress:
+            self.progress(stage, **values)
 
     def checkpoint(self):
         if self.stopped.is_set():
@@ -50,6 +58,18 @@ class CancellationToken:
     def remaining(self):
         self.checkpoint()
         return max(0, self.deadline - monotonic())
+
+    def read_completed(self):
+        self.checkpoint()
+        self.read_completed_at = monotonic()
+
+    def check_result(self):
+        if self.stopped.is_set():
+            raise TaskCancelled
+        # A completed, validated observation survives graceful browser cleanup.
+        # Providers must mark it before their read deadline, never after cleanup.
+        if self.read_completed_at is None or self.read_completed_at > self.deadline:
+            self.checkpoint()
 
 
 class TaskManager(QObject):
@@ -80,9 +100,9 @@ class TaskManager(QObject):
             return self.state, self.kind, dict(self.counts), dict(self.latest)
 
     def start(self, workspace, identifiers, kind, workers, timeout, recover=False):
-        if kind == 'CHECK_CHECKOUT' and not recover and len(set(identifiers)) != 1:
-            raise WorkflowError('Chọn một tài khoản để đọc checkout.')
-        if not recover and kind not in self.READ_KINDS:
+        if kind in {'CHECK_CHECKOUT', 'SETUP_SESSION'} and not recover and len(set(identifiers)) != 1:
+            raise WorkflowError('Chọn một tài khoản cho tác vụ này.')
+        if not recover and kind not in self.READ_KINDS | {'SETUP_SESSION'}:
             raise WorkflowError('Hàng đợi worker chỉ nhận tác vụ kiểm tra.')
         if not 1 <= workers <= 12 or not 1 <= timeout <= 180:
             raise WorkflowError('Số worker hoặc timeout nằm ngoài giới hạn.')
@@ -141,12 +161,24 @@ class TaskManager(QObject):
             with self.condition:
                 self.counts = Counter(counts)
                 if self.stopped.is_set():
-                    self.latest = {a: ('CANCELLED' if state == 'QUEUED' else state, op)
-                                   for a, (state, op) in self.latest.items()}
+                    self.latest = {a: ('CANCELLED' if value[0] == 'QUEUED' else value[0], *value[1:])
+                                   for a, value in self.latest.items()}
             if not rows and not self.stopped.is_set():
                 self.failed.emit('Chưa có tác vụ phù hợp hoặc các mục đã nằm trong hàng phục hồi.')
         except Exception:
             # A DB or worker failure leaves durable records available to reconcile on startup.
+            try:
+                store.abandon_running([row[0] for row in rows])
+                store.set_waiting([row[0] for row in rows], 'CANCELLED')
+                durable = workspace.latest_tasks()
+                with self.condition:
+                    self.latest = {account: durable.get(account, value) for account, value in self.latest.items()}
+                    self.counts = Counter(value[0] for value in self.latest.values())
+            except OperationalError:
+                with self.condition:
+                    self.latest = {account: ('UNKNOWN', *value[1:]) if value[0] == 'RUNNING' else value
+                                   for account, value in self.latest.items()}
+                    self.counts = Counter(value[0] for value in self.latest.values())
             self.failed.emit('Hàng đợi gặp lỗi. Kiểm tra các tác vụ đã ghi nhận trước khi chạy lại.')
         finally:
             with self.condition:
@@ -165,14 +197,23 @@ class TaskManager(QObject):
                 self.counts['QUEUED'] -= 1
                 self.counts['RUNNING'] += 1
                 self.latest[account] = 'RUNNING', kind
-            token = CancellationToken(self.stopped, timeout)
+            def progress(stage, **values):
+                store.progress(identifier, account, worker_id, stage, **values)
+                with self.condition:
+                    self.latest[account] = ('RUNNING', kind, stage)
+                self.changed.emit()
+            token = CancellationToken(self.stopped, timeout, progress)
             status, detail, *inspection = self._execute(workspace, store, identifier, account, kind, worker_id, token)
-            status = store.finished(identifier, account, worker_id, status, detail, *inspection)
+            if status == 'SUCCESS' and inspection:
+                token.report('DATA_SAVED')
+            status = store.finished(identifier, account, worker_id, status, detail, *inspection,
+                                    failure_stage=getattr(token, 'failure_stage', '') or token.stage)
             with self.condition:
                 self.counts['RUNNING'] -= 1
                 self.counts[status] += 1
                 self.latest[account] = status, kind
                 self.condition.notify_all()
+            self.changed.emit()
 
     def _execute(self, workspace, store, identifier, account, kind, worker_id, token):
         try:
@@ -181,7 +222,7 @@ class TaskManager(QObject):
                 store.started(identifier, worker_id, attempt)
                 try:
                     result = self.perform(workspace, account, kind, token)
-                    token.checkpoint()
+                    token.check_result()
                     return result
                 except (OperationalError, RetryableInspectionError):
                     if attempt == 2 or kind not in self.READ_KINDS or kind == 'CHECK_CHECKOUT':
@@ -190,9 +231,11 @@ class TaskManager(QObject):
         except TaskCancelled:
             return 'CANCELLED', 'Tác vụ đã dừng tại bước kiểm tra.'
         except TimeoutError as error:
-            return 'FAILED', f'TIMEOUT · {str(error) or "Tác vụ vượt thời gian cho phép."}'
+            stage = getattr(token, 'failure_stage', '') or token.stage or 'WORKER'
+            return 'FAILED', f'TIMEOUT · {stage} · {str(error) or "Tác vụ vượt thời gian cho phép."}'
         except VerificationRequired as error:
-            return 'VERIFICATION_REQUIRED', f'{error.reason} · {error}'
+            status = 'NEEDS_LOGIN' if error.reason in {'NEEDS_LOGIN', 'PROFILE_NOT_CREATED', 'EXPIRED'} else 'VERIFICATION_REQUIRED'
+            return status, f'{error.reason} · {error}'
         except RetryableInspectionError as error:
             return 'FAILED', f'SOURCE_UNAVAILABLE · {str(error) or "Nguồn dữ liệu tạm thời gián đoạn."}'
         except WorkflowError as error:
@@ -204,7 +247,7 @@ class TaskManager(QObject):
         token.checkpoint()
         if kind == 'CHECK_ACCOUNT':
             return 'SUCCESS', workspace.audit_account(identifier)
-        if kind in {'CHECK_OFFER', 'CHECK_CHECKOUT'}:
+        if kind in {'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'}:
             account = workspace.account(identifier)
             if not account.demo:
                 if self.inspector is None:
@@ -212,10 +255,10 @@ class TaskManager(QObject):
                 if account.archived or account.status != 'ACTIVE':
                     return 'CANCELLED', 'Tài khoản đã ngừng theo dõi.'
                 expected_uid = getattr(account, 'capcut_uid', '') or ''
-                reader = (getattr(self.inspector, 'inspect_checkout', None)
-                          if kind == 'CHECK_CHECKOUT' else self.inspector.inspect)
+                method = {'CHECK_CHECKOUT': 'inspect_checkout', 'SETUP_SESSION': 'setup_session'}.get(kind, 'inspect')
+                reader = getattr(self.inspector, method, None)
                 if reader is None:
-                    return 'PROVIDER_UNAVAILABLE', 'Nguồn chưa hỗ trợ đọc checkout.'
+                    return 'PROVIDER_UNAVAILABLE', 'Nguồn chưa hỗ trợ tác vụ đọc được chọn.'
                 observation = reader(account, token).checked(account.email, expected_uid=expected_uid)
                 detail = (
                     'Đã đọc dữ liệu tài khoản (email bị che — chỉ đọc, không dùng thanh toán).'
@@ -229,7 +272,7 @@ class TaskManager(QObject):
                 if kind == 'CHECK_CHECKOUT':
                     detail += f' Checkout {observation.checkout_read_status}.'
                 return 'SUCCESS', detail, observation
-            if kind == 'CHECK_CHECKOUT':
+            if kind in {'CHECK_CHECKOUT', 'SETUP_SESSION'}:
                 return 'PROVIDER_UNAVAILABLE', 'Tác vụ này đọc giao diện checkout CapCut Live.'
             if account.state not in {State.PENDING, State.PAYMENT_FAILED}:
                 raise WorkflowError('Ưu đãi đã gắn với quy trình thanh toán.')

@@ -38,9 +38,9 @@ function Close-WorkspaceAccRe {
     }
 }
 
-function Test-InstalledRelease {
+function Test-Release([string]$executablePath) {
     foreach ($mode in @('--smoke-test', '--browser-smoke')) {
-        $process = Start-Process -FilePath $releasePath -ArgumentList $mode -WindowStyle Hidden -PassThru
+        $process = Start-Process -FilePath $executablePath -ArgumentList $mode -WindowStyle Hidden -PassThru
         if (-not $process.WaitForExit(60000)) {
             # Only the isolated smoke process launched here and its children.
             & taskkill.exe /PID $process.Id /T /F | Out-Null
@@ -50,7 +50,7 @@ function Test-InstalledRelease {
         if ($process.ExitCode -ne 0) {
             throw "Installed EXE failed $mode with exit code $($process.ExitCode)."
         }
-        Write-Host "PASS $mode on $releasePath"
+        Write-Host "PASS $mode on $executablePath"
     }
 }
 
@@ -71,6 +71,7 @@ try {
         throw 'Build failed. The installed EXE has not been replaced.'
     }
 
+    Test-Release $stagingPath
     Close-WorkspaceAccRe
     $backupPath = $null
     if (Test-Path -LiteralPath $releasePath) {
@@ -93,7 +94,7 @@ try {
         if ((Get-FileHash -LiteralPath $stagingPath).Hash -ne (Get-FileHash -LiteralPath $releasePath).Hash) {
             throw 'Installed EXE verification failed.'
         }
-        Test-InstalledRelease
+        Test-Release $releasePath
     } catch {
         if ($backupPath) {
             Close-WorkspaceAccRe

@@ -7,8 +7,8 @@ from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QScrollArea, QTa
 from app.core.quote import PERIODS
 from app.core.state_machine import OfferState, State
 from app.services.tasks import TaskStore
-from app.ui.common import (RowsModel, button, cancellation_label, choices, date_text, label, money, numeric, quote_money,
-                           row, status, task_status, time_text)
+from app.ui.common import (RowsModel, button, cancellation_label, choices, date_text, label, money, numeric, pill,
+                           quote_money, row, status, task_status, time_text)
 from app.ui.offers import edit_offer
 from app.ui.payments import prepare_stripe_test
 from app.ui.subscriptions import read_live_subscription, review_renewal, subscription_actions
@@ -20,34 +20,93 @@ STATISTICS = OrderedDict([
 ])
 
 
-class Statistics(QFrame):
+def _card(title='', spacing=8):
+    box = QFrame()
+    box.setObjectName('drawerCard')
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(12, 10, 12, 10)
+    layout.setSpacing(spacing)
+    if title:
+        layout.addWidget(label(title, 'cardTitle'))
+    return box, layout
+
+
+class Statistics(QWidget):
+    """Four crisp KPI cards keeping all 8 metric keys accessible without visual clutter."""
+
     def __init__(self, window):
         super().__init__()
-        self.setObjectName('strip')
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         self.metrics = {}
-        for key, title in STATISTICS.items():
-            cell = QVBoxLayout()
-            cell.setSpacing(0)
-            caption = label(title, 'muted')
-            value = label('0', 'statValue')
-            if key in {'paid', 'cancelled'}:
-                value.setProperty('tone', 'success')
-            if key == 'renewal':
-                value.setProperty('tone', 'attention')
-            cell.addWidget(caption)
-            cell.addWidget(value)
-            if key == 'renewal':
-                caption.setToolTip('Tài khoản còn cần xác minh đã tắt tự động gia hạn.')
-            layout.addLayout(cell, 1)
-            self.metrics[key] = value
-        layout.addWidget(button('Ngân sách', window.show_funds, tip='Xem chi phí, tiền đang giữ và rủi ro gia hạn.'))
+
+        # Card 1: Accounts (total + free/pro breakdown)
+        card1, box1 = self._kpi_card('Tài khoản')
+        self.metrics['total'] = label('0', 'statValue')
+        box1.addWidget(self.metrics['total'])
+        sub1 = row(8)
+        self.metrics['free'] = label('0', 'statSub')
+        self.metrics['pro'] = label('0', 'statSub')
+        self._free_line = label('0 Miễn phí  ·  0 Pro', 'statSub')
+        self.metrics['free'].hide()
+        self.metrics['pro'].hide()
+        sub1.addWidget(self._free_line)
+        sub1.addStretch()
+        box1.addLayout(sub1)
+        layout.addWidget(card1, 1)
+
+        # Card 2: Offers found
+        card2, box2 = self._kpi_card('Có ưu đãi')
+        self.metrics['offers'] = label('0', 'statValue')
+        self.metrics['offers'].setProperty('tone', 'success')
+        box2.addWidget(self.metrics['offers'])
+        self._offer_line = label('Tài khoản có giá khuyến mãi', 'statSub')
+        box2.addWidget(self._offer_line)
+        layout.addWidget(card2, 1)
+
+        # Card 3: Payments & renewal status
+        card3, box3 = self._kpi_card('Đã thanh toán')
+        self.metrics['paid'] = label('0', 'statValue')
+        self.metrics['paid'].setProperty('tone', 'success')
+        box3.addWidget(self.metrics['paid'])
+        self.metrics['cancelled'] = label('0', 'statSub')
+        self.metrics['renewal'] = label('0', 'statSub')
+        self.metrics['cancelled'].hide()
+        self.metrics['renewal'].hide()
+        self._renewal_line = label('0 đã tắt gia hạn  ·  0 cần xác minh', 'statSub')
+        self._renewal_line.setToolTip('Số gói đã xác minh tắt gia hạn và số gói còn cần xác minh.')
+        box3.addWidget(self._renewal_line)
+        layout.addWidget(card3, 1)
+
+        # Card 4: Spent + Budget button
+        card4, box4 = self._kpi_card('Tổng chi phí')
+        top4 = row(6)
+        self.metrics['spent'] = label('0 ₫', 'statValue')
+        top4.addWidget(self.metrics['spent'], 1)
+        top4.addWidget(button('Ngân sách', window.show_funds, tip='Xem hạn mức ngày/phiên và rủi ro gia hạn.'))
+        box4.addLayout(top4)
+        self._budget_line = label('Còn lại trong ngày: —', 'statSub')
+        box4.addWidget(self._budget_line)
+        layout.addWidget(card4, 1)
+
+    @staticmethod
+    def _kpi_card(title):
+        card = QFrame()
+        card.setObjectName('kpiCard')
+        box = QVBoxLayout(card)
+        box.setContentsMargins(14, 10, 14, 10)
+        box.setSpacing(3)
+        box.addWidget(label(title, 'cardTitle'))
+        return card, box
 
     def show_metrics(self, summary):
         for key, widget in self.metrics.items():
             widget.setText(money(summary[key]) if key == 'spent' else str(summary[key]))
+        self._free_line.setText(f'{summary["free"]} Miễn phí  ·  {summary["pro"]} Pro')
+        self._renewal_line.setText(f'{summary["cancelled"]} tắt gia hạn  ·  {summary["renewal"]} cần xác minh')
+        remaining = summary.get('remaining')
+        self._budget_line.setText(f'Còn lại hôm nay: {money(remaining)}')
 
 
 SESSION_FIELDS = (
@@ -64,12 +123,13 @@ class SessionStrip(QFrame):
     def __init__(self, window):
         super().__init__()
         self.window = window
-        self.setObjectName('strip')
+        self.setObjectName('drawerCard')
         outer = QVBoxLayout(self)
-        outer.setSpacing(7)
-        outer.setContentsMargins(8, 5, 8, 5)
+        outer.setSpacing(8)
+        outer.setContentsMargins(12, 10, 12, 10)
         self.fields = {}
         form = QFormLayout()
+        form.setSpacing(8)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for key, caption, low, high, tip in SESSION_FIELDS:
             widget = numeric(low, high, low)
@@ -77,12 +137,11 @@ class SessionStrip(QFrame):
             widget.setToolTip(tip)
             self.fields[key] = widget
             form.addRow(caption, widget)
-        # Preserve the V2 preference. Official pages always use a regular visible browser.
         self.browser_mode = choices([('Visible', 'Hiện cửa sổ'), ('Background', 'Chạy nền')], 'Visible')
         self.browser_mode.hide()
         self.browser_mode.setParent(self)
         outer.addLayout(form)
-        outer.addWidget(button('Lưu giới hạn và cấu hình', lambda: window.run(self.commit, 'Đã lưu cấu hình phiên.'), True))
+        outer.addWidget(button('Lưu cấu hình phiên', lambda: window.run(self.commit, 'Đã lưu cấu hình phiên.'), True))
         self.load()
 
     def load(self):
@@ -110,8 +169,8 @@ class Drawer(QScrollArea):
         self.window = window
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setMinimumWidth(310)
-        self.setMaximumWidth(480)
+        self.setMinimumWidth(360)
+        self.setMaximumWidth(500)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.kind = ''
         self.identifier = None
@@ -132,194 +191,256 @@ class Drawer(QScrollArea):
         pane = QWidget()
         pane.setObjectName('drawer')
         layout = QVBoxLayout(pane)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(7)
-        top = row()
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(10)
+        top = row(8)
         top.addWidget(label(title, 'sectionTitle'), 1)
-        top.addWidget(button('Đóng', self.dismiss))
+        top.addWidget(button('Đóng', self.dismiss, ghost=True))
         layout.addLayout(top)
         self.setWidget(pane)
         self.show()
         return layout
 
+    @staticmethod
+    def _add_kv_form(parent_layout, pairs):
+        form = QFormLayout()
+        form.setSpacing(6)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        for key, value in pairs:
+            if value not in (None, ''):
+                form.addRow(label(key, 'muted'), label(str(value), 'bodyValue', True))
+        parent_layout.addLayout(form)
+
     def details(self, item):
         window, account, payment = self.window, item.account, item.payment
         layout = self.create('Chi tiết tài khoản', 'detail', account.id)
-        layout.addWidget(label(account.email, 'sectionTitle', True))
-        layout.addWidget(label(f'#{account.id} · {status(account.state)} · {account.platform}', 'muted', True))
+
+        # Header summary card
+        head_card, head_box = _card(spacing=8)
+        head_box.addWidget(label(account.email, 'sectionTitle', True))
+        badges = row(6)
+        badges.addWidget(pill(f'#{account.id}'))
+        badges.addWidget(pill(status(account.state), 'accent'))
+        if item.inspection:
+            read = item.inspection
+            tier_text = {'FREE': 'Miễn phí', 'PRO': 'Pro', 'STANDARD': 'Standard',
+                         'TEAMS': 'Teams', 'ULTRA': 'Ultra'}.get(read.membership, read.membership)
+            badges.addWidget(pill(tier_text, 'success' if read.membership != 'FREE' else ''))
+            id_tone = 'success' if read.identity_level == 'EXACT' else ('warn' if read.identity_level == 'MASKED_EMAIL' else 'danger')
+            badges.addWidget(pill(read.identity_level, id_tone))
+        badges.addStretch()
+        head_box.addLayout(badges)
+
+        # Quick primary actions right at the top
+        if not account.demo and not account.archived:
+            quick = row(6)
+            quick.addWidget(button('Mở CapCut', lambda: window.run(lambda: window.open_offer_browser(account)), True))
+            quick.addWidget(button('Đọc gói', lambda: window.run(lambda: read_live_subscription(window, account))))
+            quick.addWidget(button('Sửa', lambda: window.edit_records([account])))
+            head_box.addLayout(quick)
+            setup = button('Thiết lập phiên đăng nhập', lambda: window.setup_account_session(account),
+                           tip='Đăng nhập lần đầu. AccRe tự lưu và kiểm tra lại hồ sơ bằng headless.')
+            setup.setEnabled(not window.tasks.busy)
+            head_box.addWidget(setup)
+            head_box.addWidget(label(f'{status(account.session_state)} · {account.session_browser}', 'muted', True))
+            secondary = row(6)
+            close = button('Đóng phiên', lambda: window.browser.close(account.id))
+            close.setEnabled(account.id in window.browser.sessions() and window.browser.state(account.id) != 'CLOSING')
+            secondary.addWidget(close)
+            identity = button('Đối chiếu email', lambda: window.confirm_identity(account))
+            identity.setEnabled(window.browser.state(account.id) == 'OPEN')
+            secondary.addWidget(identity)
+            secondary.addWidget(button('Kiểm tra mạng', lambda: window.run(lambda: window.probe_connection(account)), ghost=True))
+            head_box.addLayout(secondary)
+        else:
+            controls = row(6)
+            controls.addWidget(button('Sửa tài khoản', lambda: window.edit_records([account])))
+            if account.demo:
+                edit = button('Ghi ưu đãi mẫu', lambda: edit_offer(window, account))
+                edit.setEnabled(not account.archived and account.state in {State.PENDING, State.PAYMENT_FAILED})
+                controls.addWidget(edit)
+            head_box.addLayout(controls)
+        layout.addWidget(head_card)
+
+        # Contextual alerts (only shown when actually relevant)
         if not account.demo and account.checkout_access_status == 'RESTRICTED':
-            layout.addWidget(label('Checkout bị CapCut hạn chế · phiên đăng nhập được kiểm tra riêng.',
-                                   'warning', True))
+            layout.addWidget(label('Checkout đang bị CapCut hạn chế (phiên đăng nhập vẫn được kiểm tra riêng).', 'warning', True))
         if item.inspection:
             read = item.inspection
             if item.is_stale:
                 layout.addWidget(label(
-                    f'Dữ liệu cũ · {time_text(read.checked_at, True)} · '
-                    f'{getattr(read, "latest_attempt_detail", "")}', 'warning', True))
-            layout.addWidget(label(
-                f'Subscription {read.subscription_state} · {read.subscription_read_status}'
-                f' · Checkout {read.checkout_read_status}', 'muted', True))
+                    f'Dữ liệu cũ từ {time_text(read.checked_at, True)} · {getattr(read, "latest_attempt_detail", "")}',
+                    'warning', True))
             if read.checkout_reason:
                 layout.addWidget(label(read.checkout_reason, 'warning', True))
-            observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
-            read_prices = ' / '.join(quote_money(price, read.currency) for price in
-                                     (read.original_price, observed_price, read.renewal_price))
-            layout.addWidget(label(f'{read.plan} · {read.platform} · {time_text(read.checked_at, True)}', 'sectionTitle', True))
-            layout.addWidget(label(
-                f'Phiên: {status(read.session_status)} · Xác minh danh tính: {status(read.identity_level)}',
-                'muted', True))
-            layout.addWidget(label(
-                f'Dữ liệu {read.completeness} · Bắt đầu {date_text(read.started_on)}'
-                f' · Gia hạn tiếp theo {date_text(read.renewal_on)}'
-                f' · Nền tảng mua {read.purchase_platform} · Trạng thái hủy {read.cancellation_status}',
-                'muted', True))
-            if read.observed_identity or read.observed_name or read.account_uid:
-                identity_bits = [bit for bit in (
-                    read.observed_identity,
-                    read.observed_name,
-                    f'UID {read.account_uid}' if read.account_uid else '',
-                ) if bit]
-                layout.addWidget(label(f'Quan sát từ hồ sơ · {" · ".join(identity_bits)}', 'muted', True))
             if read.identity_level == 'MASKED_EMAIL':
-                layout.addWidget(label('Email hiển thị bị che (MASKED_EMAIL) — chỉ dùng để đọc, không dùng làm căn cứ thanh toán.',
-                                       'warning', True))
-            layout.addWidget(label(f'Giá quan sát (gốc / hiển thị / gia hạn) · {read_prices}', 'muted', True))
-            layout.addWidget(label(
-                f'Tiền tệ: {read.currency or "UNKNOWN"} · Chu kỳ: {PERIODS.get(read.period, "UNKNOWN") if read.period else "UNKNOWN"}'
-                f' · Phạm vi: {status(read.price_scope)}',
-                'muted', True))
-            layout.addWidget(label(
-                f'Hết hạn đọc được: {date_text(read.expires_on) if read.expires_on else "UNKNOWN"}'
-                f' · Gia hạn: {status(read.renewal_status)}',
-                'muted', True))
-            if read.terms:
-                layout.addWidget(label(f'Điều kiện hiển thị · {read.terms}', 'muted', True))
-            layout.addWidget(label(f'Nguồn đọc · {read.source}', 'muted', True))
-        for caption, value in (
-            ('Nhãn', account.tags), ('Ghi chú', account.notes),
-            ('Báo giá đã lưu (gốc / ưu đãi / gia hạn)', ' / '.join(
-                quote_money(price, account.offer_currency) for price in
-                (account.original_price, account.offer_price, account.renewal_price))),
-            ('Chu kỳ', PERIODS[account.offer_billing_period]),
-            ('Điều kiện ưu đãi', account.offer_terms),
-            ('Hạn ưu đãi', date_text(account.offer_expires_on)),
-            ('Kích hoạt / hết hạn', f'{date_text(account.activated_on)} / {date_text(account.expires_on)}'),
-            ('Tự gia hạn', f'{cancellation_label(account)} · Kiểm tra {time_text(account.renewal_checked_at)}'),
-            ('Ngày gia hạn', date_text(account.renewal_on)),
-            ('Bằng chứng hủy', account.cancel_evidence),
-            ('Nguồn ưu đãi', f'{status(account.offer_origin)} · {time_text(account.offer_checked_at)} · {account.offer_source}'
-             if account.offer_checked_at else ''),
-            ('Phiên trình duyệt', status(window.browser.state(account.id)) if not account.demo else 'Mô phỏng'),
-        ):
-            if value:
-                layout.addWidget(label(f'{caption}  ·  {value}', 'muted', True))
-        controls = row()
-        controls.addWidget(button('Sửa tài khoản', lambda: window.edit_records([account])))
-        if account.demo:
-            edit = button('Ghi ưu đãi mô phỏng', lambda: edit_offer(window, account))
-            edit.setEnabled(not account.archived and account.state in {State.PENDING, State.PAYMENT_FAILED})
-            controls.addWidget(edit)
-        layout.addLayout(controls)
-        if not account.demo and not account.archived:
-            layout.addWidget(button('Đọc subscription', lambda: window.run(
-                lambda: read_live_subscription(window, account))))
-            actions = row()
-            actions.addWidget(button('Mở CapCut', lambda: window.run(lambda: window.open_offer_browser(account))))
-            actions.addWidget(button('Thử kết nối', lambda: window.run(lambda: window.probe_connection(account))))
-            close = button('Đóng phiên', lambda: window.browser.close(account.id))
-            close.setEnabled(account.id in window.browser.sessions() and window.browser.state(account.id) != 'CLOSING')
-            close.setToolTip('Đóng cửa sổ AccRe đã mở. Cần có phiên đang hoạt động.')
-            actions.addWidget(close)
-            layout.addLayout(actions)
-            layout.addWidget(label(status(window.browser.identity_state(account.id)), 'muted', True))
-            identity = button('Ghi kết quả đăng nhập', lambda: window.confirm_identity(account))
-            identity.setEnabled(window.browser.state(account.id) == 'OPEN')
-            identity.setToolTip('Mở CapCut rồi đối chiếu email hiển thị trên trang chính thức.')
-            layout.addWidget(identity)
+                layout.addWidget(label(
+                    'Email bị che (MASKED_EMAIL) — chỉ dùng để đọc thông tin, không dùng làm căn cứ thanh toán.',
+                    'warning', True))
+
+            # Card 2: Observed reading
+            read_card, read_box = _card('Kết quả đọc gần nhất')
+            observed_price = read.purchase_price if read.purchase_price is not None else read.offer_price
+            identity_text = ' · '.join(bit for bit in (
+                read.observed_identity,
+                read.observed_name,
+                f'UID {read.account_uid}' if read.account_uid else '',
+            ) if bit) or 'UNKNOWN'
+            self._add_kv_form(read_box, [
+                ('Trạng thái phiên', status(read.session_status)),
+                ('Tên gói', read.plan or 'UNKNOWN'),
+                ('Ưu đãi', 'Có ưu đãi' if read.promotion == 'FOUND' else ('Không có ưu đãi' if read.promotion == 'ABSENT' else 'UNKNOWN')),
+                ('Giá quan sát', quote_money(observed_price, read.currency)),
+                ('Giá gốc / gia hạn', f'{quote_money(read.original_price, read.currency)}  /  {quote_money(read.renewal_price, read.currency)}'),
+                ('Tiền tệ / Chu kỳ', f'{read.currency or "UNKNOWN"}  ·  {PERIODS.get(read.period, "UNKNOWN") if read.period else "UNKNOWN"}'),
+                ('Phạm vi giá', status(read.price_scope)),
+                ('Xác minh danh tính', f'{status(read.identity_level)} ({identity_text})'),
+                ('Hết hạn đọc được', date_text(read.expires_on) if read.expires_on else 'UNKNOWN'),
+                ('Tự gia hạn', f'{status(read.renewal_status)}' + (f' · {date_text(read.renewal_on)}' if read.renewal_on else '')),
+                ('Subscription', f'{read.subscription_state} ({read.subscription_read_status}) · Checkout {read.checkout_read_status}'),
+                ('Điều kiện', read.terms),
+                ('Nguồn dữ liệu', read.source),
+                ('Kiểm tra lúc', time_text(read.checked_at, True)),
+            ])
+            layout.addWidget(read_card)
+
+        # Card 3: Local metadata / saved quote (only non-empty items)
+        local_pairs = [
+            ('Nhãn', account.tags),
+            ('Ghi chú', account.notes),
+            ('Phiên cửa sổ', status(window.browser.state(account.id)) if not account.demo else 'Mô phỏng'),
+        ]
+        if account.offer_checked_at or account.offer_price is not None:
+            local_pairs.extend([
+                ('Báo giá đã lưu', ' / '.join(quote_money(p, account.offer_currency) for p in
+                                              (account.original_price, account.offer_price, account.renewal_price))),
+                ('Chu kỳ đã lưu', PERIODS[account.offer_billing_period]),
+            ])
+        if account.activated_on or account.expires_on:
+            local_pairs.append(('Kích hoạt / Hết hạn', f'{date_text(account.activated_on)} / {date_text(account.expires_on)}'))
+        if account.cancel_evidence:
+            local_pairs.append(('Bằng chứng hủy', account.cancel_evidence))
+        meta_card, meta_box = _card('Thông tin lưu trong AccRe')
+        self._add_kv_form(meta_box, local_pairs)
+        layout.addWidget(meta_card)
+
+        # Contextual workflow buttons (only when applicable)
+        extra_actions = []
         if subscription_actions(account, payment):
-            layout.addWidget(button('Xác minh gói', lambda: window.verify_item(item)))
+            extra_actions.append(button('Xác minh gói / tắt gia hạn', lambda: window.verify_item(item), True))
         if cancellation_label(account) != '—' and not account.archived:
-            layout.addWidget(button('Ghi tình trạng / ngày gia hạn', lambda: review_renewal(window, account)))
+            extra_actions.append(button('Ghi tình trạng gia hạn', lambda: review_renewal(window, account)))
         if payment and payment.status == 'QUEUED':
             if account.demo:
-                layout.addWidget(button('Đọc checkout Stripe test', lambda: window.run(
-                    lambda: prepare_stripe_test(window, item))))
-            layout.addWidget(button('Bỏ mục checkout đang chờ', lambda: window.run(
+                extra_actions.append(button('Đọc checkout Stripe test', lambda: window.run(lambda: prepare_stripe_test(window, item))))
+            extra_actions.append(button('Bỏ mục checkout đang chờ', lambda: window.run(
                 lambda: window.workspace.remove_queued(payment.id), 'Đã bỏ mục đang chờ.')))
-        layout.addWidget(label('Lịch sử giao dịch', 'sectionTitle'))
+        if extra_actions:
+            act_card, act_box = _card('Thao tác theo quy trình', spacing=6)
+            for btn in extra_actions:
+                act_box.addWidget(btn)
+            layout.addWidget(act_card)
+
+        # History cards (compact — only shown if records exist)
         history = window.workspace.payment_history(account.id)
-        if not history:
-            layout.addWidget(label('Chưa có giao dịch.', 'muted'))
-        for record in history[:20]:
-            layout.addWidget(label(f'#{record.id} · {status(record.status)} · {money(record.amount)} · {time_text(record.created_at)}'
-                                   f'\nThực trả {money(record.actual_amount)} · {record.evidence or "—"}', 'muted', True))
+        if history:
+            pay_card, pay_box = _card(f'Giao dịch ({len(history)})', spacing=6)
+            for record in history[:8]:
+                pay_box.addWidget(label(
+                    f'#{record.id} · {status(record.status)} · {money(record.amount)} · {time_text(record.created_at)}\n'
+                    f'Thực trả: {money(record.actual_amount)} · {record.evidence or "—"}', 'muted', True))
+            layout.addWidget(pay_card)
+
         payment_reviews = window.workspace.payment_reviews(account.id)
         if payment_reviews:
-            layout.addWidget(label('Lịch sử đối soát', 'sectionTitle'))
-            for review in payment_reviews:
-                layout.addWidget(label(f'#{review.payment_id} · {status(review.outcome)} · {money(review.amount)}'
-                                       f' · {time_text(review.checked_at)}\n{review.evidence}', 'muted', True))
+            rev_card, rev_box = _card('Lịch sử đối soát', spacing=5)
+            for review in payment_reviews[:6]:
+                rev_box.addWidget(label(
+                    f'#{review.payment_id} · {status(review.outcome)} · {money(review.amount)} · {time_text(review.checked_at)}\n{review.evidence}',
+                    'muted', True))
+            layout.addWidget(rev_card)
+
         reviews = window.workspace.renewal_history(account.id)
         if reviews:
-            layout.addWidget(label('Lịch sử xác minh gia hạn', 'sectionTitle'))
+            ren_card, ren_box = _card('Lịch sử gia hạn', spacing=5)
             for review in reviews[:5]:
-                layout.addWidget(label(f'{status(review.status)} · {date_text(review.renewal_on)} · {time_text(review.checked_at)}'
-                                       f'\n{review.evidence or "—"}', 'muted', True))
-        layout.addWidget(label('Tác vụ gần đây', 'sectionTitle'))
-        for task in TaskStore(window.workspace).history(account.id, 8):
-            layout.addWidget(label(f'{task.id[:8]} · {status(task.kind)} · {task_status(task.status, task.kind)} · {task.worker_id or "—"}\n'
-                                   f'{task.detail or "—"}', 'muted', True))
+                ren_box.addWidget(label(
+                    f'{status(review.status)} · {date_text(review.renewal_on)} · {time_text(review.checked_at)}\n{review.evidence or "—"}',
+                    'muted', True))
+            layout.addWidget(ren_card)
+
+        recent_tasks = TaskStore(window.workspace).history(account.id, 5)
+        if recent_tasks:
+            task_card, task_box = _card('Tác vụ gần đây', spacing=5)
+            for task in recent_tasks:
+                task_box.addWidget(label(
+                    f'{status(task.kind)} · {task_status(task.status, task.kind)} ({task.worker_id or "—"})\n{task.detail or "—"}',
+                    'muted', True))
+            layout.addWidget(task_card)
+
         layout.addStretch()
 
     def settings(self):
         window = self.window
-        layout = self.create('Cài đặt nâng cao', 'settings')
+        layout = self.create('Cài đặt', 'settings')
         obj = window.workspace.settings()
+
+        gen_card, gen_box = _card('Hiển thị & Giới hạn')
         count = numeric(0, 1000, obj.transaction_limit)
         expiry = numeric(1, 90, obj.expiry_days)
         theme = choices([('Light', 'Sáng'), ('Dark', 'Tối')], obj.theme)
         form = QFormLayout()
+        form.setSpacing(8)
         form.addRow('Giao dịch tối đa/ngày', count)
         form.addRow('Báo trước hết hạn (ngày)', expiry)
         form.addRow('Giao diện', theme)
-        layout.addLayout(form)
+        gen_box.addLayout(form)
 
         def save():
             window.workspace.save_advanced(count.value(), expiry.value(), theme.currentData())
             window.apply_scope_theme()
-        layout.addWidget(button('Lưu cài đặt', lambda: window.run(save, 'Đã lưu cài đặt nâng cao.'), True))
-        layout.addWidget(label('Cơ sở dữ liệu hiện tại', 'sectionTitle'))
-        layout.addWidget(label(window.workspace.db.path.name, 'muted'))
-        layout.addWidget(button('Sao lưu SQLite', window.backup_data))
-        layout.addWidget(button('Khôi phục từ bản sao', window.restore_data))
-        layout.addWidget(button('Kiểm tra toàn vẹn', window.check_data))
-        layout.addWidget(button('Mở thư mục dữ liệu', lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(window.data_root)))))
-        clear = button('Gỡ dừng khẩn cấp', window.clear_emergency)
-        clear.setEnabled(obj.emergency)
-        layout.addWidget(clear)
-        if window.demo:
-            layout.addWidget(button('Nạp dữ liệu mẫu', window.load_demo))
-        layout.addWidget(button('Ngân sách và cấu hình tác vụ', window.show_funds))
-        layout.addWidget(label('Cấu hình phiên', 'sectionTitle'))
+        gen_box.addWidget(button('Lưu cài đặt', lambda: window.run(save, 'Đã lưu cài đặt.'), True))
+        layout.addWidget(gen_card)
+
+        layout.addWidget(label('Cấu hình luồng & ngân sách', 'cardTitle'))
         layout.addWidget(window.session)
         window.session.show()
+
+        db_card, db_box = _card(f'Dữ liệu SQLite ({window.workspace.db.path.name})', spacing=6)
+        db_row1 = row(6)
+        db_row1.addWidget(button('Sao lưu', window.backup_data))
+        db_row1.addWidget(button('Khôi phục', window.restore_data))
+        db_box.addLayout(db_row1)
+        db_row2 = row(6)
+        db_row2.addWidget(button('Kiểm tra toàn vẹn', window.check_data))
+        db_row2.addWidget(button('Mở thư mục', lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(window.data_root)))))
+        db_box.addLayout(db_row2)
+        clear = button('Gỡ dừng khẩn cấp', window.clear_emergency)
+        clear.setEnabled(obj.emergency)
+        db_box.addWidget(clear)
+        if window.demo:
+            db_box.addWidget(button('Nạp dữ liệu mẫu', window.load_demo))
+        layout.addWidget(db_card)
         layout.addStretch()
 
     def finances(self):
-        layout = self.create('Ngân sách và thanh toán', 'funds')
+        layout = self.create('Ngân sách & Hạn mức', 'funds')
+        card, box = _card('Tổng quan hạn mức')
         form = QFormLayout()
+        form.setSpacing(6)
         metrics = [
             ('daily_budget', 'Ngân sách ngày'), ('session_budget', 'Ngân sách phiên'), ('spent', 'Đã chi tổng cộng'),
-            ('held', 'Đang giữ để đối soát'), ('remaining', 'Còn lại trong ngày'), ('session_remaining', 'Còn lại trong phiên'),
-            ('account_limit', 'Giá mua tối đa'), ('pending', 'Giao dịch đang chờ'), ('risk', 'Rủi ro gia hạn'),
+            ('held', 'Đang giữ đối soát'), ('remaining', 'Còn lại hôm nay'), ('session_remaining', 'Còn lại trong phiên'),
+            ('account_limit', 'Giá mua tối đa'), ('pending', 'Giao dịch chờ'), ('risk', 'Rủi ro gia hạn'),
         ]
-        self.funds = {key: label('—') for key, _ in metrics}
+        self.funds = {key: label('—', 'bodyValue') for key, _ in metrics}
         for key, title in metrics:
-            form.addRow(title, self.funds[key])
-        layout.addLayout(form)
+            form.addRow(label(title, 'muted'), self.funds[key])
+        box.addLayout(form)
+        layout.addWidget(card)
         self.funds_warning = label('', 'warning', True)
         layout.addWidget(self.funds_warning)
-        layout.addWidget(label('Cấu hình phiên', 'sectionTitle'))
+        layout.addWidget(label('Điều chỉnh ngân sách & luồng', 'cardTitle'))
         layout.addWidget(self.window.session)
         self.window.session.show()
         self.update_funds(self.window.summary)
@@ -334,25 +455,25 @@ class Drawer(QScrollArea):
         unknown = summary.get('unknown_risk', 0)
         self.funds_warning.setText('\n'.join(filter(None, [
             lock, f'{risk} khoản đã thanh toán đang chờ xác minh hủy.' if risk else '',
-            f'{unknown} tài khoản thiếu giá gia hạn tính bằng VND.' if unknown else '',
+            f'{unknown} tài khoản thiếu giá gia hạn VND.' if unknown else '',
         ])))
         self.funds_warning.setVisible(bool(lock or risk or unknown))
 
     def browser_sessions(self):
         window = self.window
-        layout = self.create('Phiên trình duyệt', 'browser')
-        layout.addWidget(label('AccRe theo dõi cửa sổ do ứng dụng mở. Đối chiếu trạng thái đăng nhập trên CapCut.', 'muted', True))
+        layout = self.create('Phiên trình duyệt đang mở', 'browser')
+        layout.addWidget(label('Các cửa sổ CapCut đang mở từ AccRe. Bấm đóng khi không cần thao tác trực tiếp.', 'muted', True))
         self.browser_table = QTableView()
         self.browser_model = RowsModel(('Tài khoản', 'Cửa sổ', 'Đăng nhập'), self.browser_table)
         self.browser_table.setModel(self.browser_model)
         self.browser_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.browser_table.verticalHeader().hide()
         self.browser_table.horizontalHeader().setStretchLastSection(True)
-        self.browser_table.setColumnWidth(0, 145)
-        self.browser_table.setColumnWidth(1, 85)
-        self.browser_table.setMinimumHeight(132)
+        self.browser_table.setColumnWidth(0, 165)
+        self.browser_table.setColumnWidth(1, 88)
+        self.browser_table.setMinimumHeight(150)
         layout.addWidget(self.browser_table)
-        actions = row()
+        actions = row(8)
 
         def close_one():
             selected = self.browser_table.currentIndex()
@@ -360,7 +481,7 @@ class Drawer(QScrollArea):
                 window.browser.close(self.browser_ids[selected.row()])
 
         self.close_one = button('Đóng phiên đã chọn', close_one, tip='Chọn một cửa sổ đang hoạt động.')
-        self.close_all = button('Đóng tất cả của AccRe', window.browser.close_all, tip='Cần ít nhất một cửa sổ đang hoạt động.')
+        self.close_all = button('Đóng tất cả', window.browser.close_all, tip='Đóng toàn bộ cửa sổ AccRe đã mở.')
         actions.addWidget(self.close_one)
         actions.addWidget(self.close_all)
         layout.addLayout(actions)
@@ -382,18 +503,20 @@ class Drawer(QScrollArea):
         self.close_all.setEnabled(bool(rows))
 
     def help(self, first=False):
-        title = 'Bắt đầu với AccRe' if first else 'Hướng dẫn nhanh'
+        title = 'Hướng dẫn nhanh'
         layout = self.create(title, 'help')
-        messages = [
-            '1. Chọn Tài khoản thật để nhập email thật hoặc Mô phỏng để thử dữ liệu mẫu.',
-            '2. Chọn một dòng rồi bấm Tiếp tục xử lý. Nhấp đúp để xem chi tiết.',
-            '3. Mở trang giá chính thức rồi ghi ưu đãi. Đặt ngân sách và xác nhận trước khi mở checkout.',
-            '4. Đối soát biên nhận, xác minh Pro và ghi bằng chứng đã tắt gia hạn để hoàn tất.',
-            'Hàng đợi checkout tạm dừng trong khi có giao dịch chưa đối soát hoặc chờ xác minh hủy.',
+        steps = [
+            ('1. Thêm tài khoản', 'Bấm "Nhập tệp" hoặc "Thêm" để đưa danh sách email CapCut vào AccRe.'),
+            ('2. Đăng nhập hồ sơ (lần đầu)', 'Nhấp vào tài khoản → bấm "Thiết lập phiên đăng nhập". AccRe tự lưu đúng hồ sơ, xác minh danh tính và kiểm tra lại bằng headless.'),
+            ('3. Kiểm tra tự động chạy nền', 'Bấm nút "Bắt đầu" màu xanh trên thanh chính — AccRe tự đọc gói Free/Pro và giá ưu đãi chạy nền, không mở cửa sổ làm phiền.'),
+            ('4. Xem chi tiết & xuất kết quả', 'Nhấp bất kỳ dòng nào để xem đầy đủ giá, chu kỳ, mức xác minh danh tính và xuất CSV/Excel.'),
         ]
-        for message in messages:
-            layout.addWidget(label(message, '', True))
-        layout.addWidget(button('Nhập tài khoản', self.window.choose_import, True))
-        layout.addWidget(button('Thử dữ liệu mô phỏng', self.window.load_demo))
-        layout.addWidget(button('Đã hiểu', self.dismiss))
+        for heading, desc in steps:
+            card, box = _card(heading, spacing=4)
+            box.addWidget(label(desc, 'bodyValue', True))
+            layout.addWidget(card)
+        actions = row(8)
+        actions.addWidget(button('Nhập tài khoản', self.window.choose_import, True))
+        actions.addWidget(button('Thử dữ liệu mẫu', self.window.load_demo))
+        layout.addLayout(actions)
         layout.addStretch()

@@ -1,5 +1,47 @@
 # Kiểm chứng Background Account Checker
 
+## Sửa onboarding sau baseline 5c48087
+
+Hai hồ sơ thật có Account ID và profile key khác nhau, lưu ở hai thư mục riêng. Cả hai có Local State và cookie CapCut, nhưng chỉ hồ sơ #1 có phiên được xác thực. Sự tồn tại của profile/cookie và HTTP 200 không chứng minh đã đăng nhập. Giá trị cookie, token và mật khẩu không được xuất vào log hoặc JSON.
+
+Lỗi người dùng gặp ở hồ sơ #1 là SSR skeleton `#ssr-root[data-ssr-detached="1"]` chặn pointer events trên avatar. `read_capcut_account_ui` ưu tiên avatar ngoài SSR, chờ actionability bình thường. Không force click, gỡ DOM hoặc vượt kiểm soát truy cập. Hồ sơ #2 chuyển từ `/my-edit` về `/`, không có avatar. Bộ đọc cũ chờ đến timeout chung. Bộ đọc mới giới hạn bước xác thực, phân biệt NEEDS_LOGIN với lỗi selector/DOM không xác định.
+
+`CapCutLiveProvider.setup_session` giữ ProfileLease xuyên cả thiết lập có cửa sổ và lượt xác minh headless sau khi đóng. Không sao chép cookie giữa tài khoản. `Browser` và provider dùng browser channel đã lưu cho tài khoản. Nút **Thiết lập phiên đăng nhập** cho phép chủ tài khoản thực hiện xác thực chính thức lần đầu. AccRe tự đọc, kiểm tra danh tính và lưu quan sát, không yêu cầu nhập Free/Pro hoặc giá.
+
+Trạng thái phiên lưu riêng trên Account gồm PROFILE_NOT_CREATED, PROFILE_CREATED, NOT_AUTHENTICATED, SESSION_VALID, SESSION_EXPIRED, PROFILE_BUSY, IDENTITY_MISMATCH, VERIFICATION_REQUIRED, ACCESS_RESTRICTED và SESSION_UNKNOWN. SESSION_EXPIRED biểu thị phiên từng được ghi nhận hợp lệ nay yêu cầu đăng nhập, không suy đoán thời điểm cookie hết hạn. Quyền checkout tiếp tục lưu riêng. Không retry CAPTCHA/MFA, sai danh tính, profile đang dùng hoặc HTTP 403/429.
+
+InspectionProgress → CancellationToken → TaskStore ghi PROFILE_RESOLVED, BROWSER_STARTED, PAGE_LOADED, SESSION_CHECKED, IDENTITY_CHECKED, MEMBERSHIP_READ, BROWSER_CLOSED và DATA_SAVED, cùng elapsed_ms. TaskRecord.failure_stage giữ bước đọc lỗi dù cleanup đã chuyển sang BROWSER_CLOSED. Lỗi worker/lưu dữ liệu chuyển các task RUNNING sang UNKNOWN để phục hồi. UI nhận thay đổi từng hồ sơ ngay trong đợt chạy.
+
+Đã tìm thấy thêm lỗi khi nghiệm thu với cấu hình 25 giây. Quan sát hợp lệ hoàn tất đúng hạn nhưng `context.close()` kéo dài, làm checkpoint sau cleanup loại bỏ kết quả. Provider nay đánh dấu thời điểm hoàn tất đọc sau khi validate, giữ quan sát đó nếu đóng context thành công. Timeout đọc vẫn có hiệu lực và yêu cầu dừng vẫn được tôn trọng. Tổng vòng đời có thể dài hơn timeout đọc vì phải chờ cleanup thực tế.
+
+| Hồ sơ thật, lượt hai worker qua MainWindow trên bản sao SQLite | #1 | #2 |
+|---|---|---|
+| Browser setup/headless | Edge cùng profile riêng | Edge cùng profile riêng |
+| Phiên | SESSION_VALID | NOT_AUTHENTICATED |
+| Kết quả task | SUCCESS, DATA_SAVED | NEEDS_LOGIN, lỗi tại SESSION_CHECKED |
+| Danh tính | MASKED_EMAIL và UID khớp liên kết trước | Không đọc được, không gắn UID |
+| Gói | Free, PARTIAL | Chưa xác minh |
+| PAGE_LOADED | 905 ms | 641 ms |
+| SESSION_CHECKED | 1.217 ms | 6.655 ms |
+| IDENTITY_CHECKED | 18.421 ms | Không chạy |
+| MEMBERSHIP_READ | 2.359 ms | Không chạy |
+| BROWSER_CLOSED | 4.217 ms | 18.859 ms |
+| Tổng từ hàng đợi tới ghi task | 27.883 ms | 27.040 ms |
+| Lưu quan sát mới / cập nhật bảng | Có / Miễn phí | Không tạo quan sát giả / Chưa xác minh |
+| Checkout | Khóa RESTRICTED được giữ, không thử | Không thử |
+
+Cửa sổ thiết lập riêng của #2 đã mở đúng profile nhưng hết khoảng chờ chủ tài khoản mà chưa quan sát được đăng nhập hợp lệ. Không xác nhận cookie reuse headless của #2 trong điều kiện đã đăng nhập và không công nhận nhiều phiên Live hợp lệ. Bằng chứng này không phải lỗi Playwright hoặc bằng chứng CapCut hạn chế tài khoản #2. Không có bằng chứng CAPTCHA/MFA, HTTP 403/429 hoặc sai danh tính cho hồ sơ đó trong lượt đọc này.
+
+Lệnh nghiệm thu có thể chạy lại, giữ dữ liệu tài khoản trong thư mục bị Git bỏ qua.
+
+```powershell
+.venv\Scripts\python.exe tools/verify_background_onboarding.py --result-root data/onboarding-new-run --timeout 25
+```
+
+Script sao lưu SQLite sang thư mục kết quả mới, sử dụng profile thật bằng khóa chung, chạy đúng MainWindow và worker rồi xuất JSON đã bỏ email/UID/cookie/token. Tôn trọng cờ Dừng khẩn cấp của bản sao. JSON phân biệt kết quả cũ STALE, quan sát mới được lưu và gói đang hiển thị trên bảng. Kết quả chốt tại `data/onboarding-ui-cleanup-fixed/result.json`. Migration v10 → v11 đã đối chiếu toàn bộ cột gốc trong chín bảng của cả Live và Simulation, đạt integrity và foreign keys.
+
+Sau cập nhật EXE còn nghiệm thu nút Bắt đầu với SQLite chính bằng MainWindow từ đúng source đã build. Kết quả riêng tại `data/onboarding-production-result.json`, #1 SUCCESS/Free/PARTIAL trong 20.616 ms và #2 NEEDS_LOGIN tại SESSION_CHECKED trong 10.440 ms. Bảng tự cập nhật tương ứng Miễn phí và Chưa xác minh. Cả hai chỉ một attempt. Bản ghi cũ trong mọi bảng được đối chiếu giữ nguyên, thêm metadata phiên và lịch sử đọc mới. Emergency=false và checkout RESTRICTED được giữ. Giá lượt cuối UNKNOWN, chưa có bằng chứng hai phiên Live hợp lệ. Smoke test trên EXE chính thức là lượt kiểm tra riêng và cả hai chế độ đều PASS.
+
 ## Ổn định tích hợp Live sau baseline 01f8cff
 
 Lượt checkout cũ được phân loại là hạn chế truy cập của tài khoản theo thông báo hoạt động bất thường từ CapCut. Phiên, email bị che và UID đã đọc được trong lượt đó. Upgrade của Pro đã được tìm thấy và bấm. Thông báo hạn chế xuất hiện tại cùng trang quản lý gói.

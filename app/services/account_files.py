@@ -168,7 +168,7 @@ def read_accounts(path):
 
 def _report_row(account, inspection=None, task=None):
     stale = bool(inspection and (getattr(inspection, 'is_stale', False) or
-                 (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS')))
+                 (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'} and task[0] != 'SUCCESS')))
     cancelled = bool(account.cancel_verified_at and account.state in {State.CANCEL_VERIFIED, State.COMPLETED})
     currency = account.offer_currency
     if inspection is not None:

@@ -369,7 +369,7 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         migrate_schema(path)
         with connection(path, True) as db:
             integrity(db)
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 10)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
             self.assertEqual(db.execute('SELECT id,email,capcut_uid FROM accounts').fetchone(), (7,'old@example.test','uid1234'))
             self.assertEqual(db.execute('SELECT id,amount,receipt_id FROM payments').fetchone(), (9,22000,None))
             self.assertTrue(set(V8_INSPECTION_COLUMNS).issubset({r[1] for r in db.execute('PRAGMA table_info(account_inspections)')}))

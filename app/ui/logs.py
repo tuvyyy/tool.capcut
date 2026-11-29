@@ -53,15 +53,16 @@ def write_log(path, rows):
 class LogPanel(QFrame):
     def __init__(self, window):
         super().__init__()
+        self.setObjectName('logCard')
         self.window = window
         self.events = []
         self.clear_to = 0
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        toolbar = row()
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        toolbar = row(8)
         toolbar.addWidget(label('Nhật ký hoạt động', 'sectionTitle'))
-        self.search = field(placeholder='Tìm trong nhật ký')
+        self.search = field(placeholder='Tìm trong nhật ký…')
         self.search.textChanged.connect(self.render)
         toolbar.addWidget(self.search, 1)
         self.severity = choices([('', 'Tất cả mức'), ('INFO', 'Thông tin'), ('WARNING', 'Cảnh báo'), ('ERROR', 'Lỗi')])
@@ -71,9 +72,9 @@ class LogPanel(QFrame):
         self.follow.setChecked(True)
         self.follow.toggled.connect(lambda enabled: self.table.scrollToBottom() if enabled else None)
         toolbar.addWidget(self.follow)
-        toolbar.addWidget(button('Sao chép', self.copy, tip='Sao chép các dòng đã chọn hoặc các dòng đang hiển thị'))
-        toolbar.addWidget(button('Xuất nhật ký', self.export))
-        toolbar.addWidget(button('Xóa hiển thị', self.clear, tip='Giữ lại lịch sử trong SQLite'))
+        toolbar.addWidget(button('Sao chép', self.copy, ghost=True, tip='Sao chép các dòng đã chọn hoặc đang hiển thị'))
+        toolbar.addWidget(button('Xuất CSV', self.export, ghost=True))
+        toolbar.addWidget(button('Xóa hiển thị', self.clear, ghost=True, tip='Giữ lại lịch sử trong SQLite'))
         layout.addLayout(toolbar)
         self.table = QTableView()
         self.model = RowsModel(HEADERS, self)
@@ -81,13 +82,14 @@ class LogPanel(QFrame):
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate((150, 104, 61, 165, 89)):
+        for column, width in enumerate((150, 96, 61, 165, 90)):
             self.table.setColumnWidth(column, width)
         layout.addWidget(self.table, 1)
-        self.setMinimumHeight(76)
+        self.setMinimumHeight(110)
 
     def update_events(self, force=False):
         events = self.window.workspace.activities(350)

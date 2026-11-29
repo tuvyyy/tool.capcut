@@ -14,7 +14,8 @@ from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state
 HEADERS = ('✓', 'STT', 'Email', 'Tài khoản', 'Ưu đãi', 'Giá mua', 'Gia hạn', 'Gói',
            'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live',
            'Tên gói', 'Tiền tệ', 'Chu kỳ', 'Nguồn dữ liệu', 'Xác minh danh tính')
-WIDTHS = (34, 42, 193, 96, 102, 92, 92, 76, 116, 104, 95, 90, 95, 85, 116, 98, 68, 92, 128, 138)
+WIDTHS = (40, 46, 290, 100, 150, 118, 118, 114, 116, 104, 102, 145, 108, 92, 155, 104, 72, 98, 134, 144)
+DEFAULT_HIDDEN_COLUMNS = frozenset({1, 3, 8, 9, 10, 12, 15, 16, 17, 18, 19})
 SESSION_COLUMN = 14
 SESSION_LABELS = {'UNCHECKED': 'Chưa đối chiếu', 'MATCHED': 'Đã đối chiếu', 'SIGNED_OUT': 'Chưa đăng nhập',
                   'WRONG_ACCOUNT': 'Sai tài khoản', 'EXPIRED': 'Phiên hết hiệu lực'}
@@ -56,11 +57,13 @@ def build_rows(accounts, payments, tasks, inspections=None):
         pay_status = payment.status if payment is not None else '—'
         task = tasks.get(account.id)
         stale = bool(result and (getattr(result, 'is_stale', False) or
-                     (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and task[0] != 'SUCCESS')))
+                     (task and task[1] in {'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'} and task[0] != 'SUCCESS')))
         cancellation = cancellation_label(account)
         attention = cancellation in {'Cần xác minh', 'Đang bật', 'Chưa rõ'} or pay_status in RECONCILE or account.state in FAILURES
         checked = max(filter(None, (account.checked_at, account.offer_checked_at, account.renewal_checked_at)), default=None)
         task_text = task_status(*task[:2]) if task else '—'
+        if task and task[0] == 'RUNNING' and len(task) > 2 and task[2]:
+            task_text = task[2]
         subscription = subscription_label(account)
         price, renewal, currency = account.offer_price, account.renewal_price, account.offer_currency
         expires = account.expires_on
@@ -160,6 +163,9 @@ class AccountModel(RowsModel):
         if state == 'OPEN':
             return status(identity) if tooltip else SESSION_LABELS[identity]
         if state == 'CLOSED':
+            if (item.account.id not in self.sessions or item.account.session_checked_at is not None) and \
+                    item.account.session_state not in {'SESSION_UNKNOWN', 'SESSION_VALID'}:
+                return status(item.account.session_state)
             if (item.task and item.task[0] == 'VERIFICATION_REQUIRED' and not (
                     item.task[1] == 'CHECK_CHECKOUT' and item.account.checkout_access_status == 'RESTRICTED')):
                 return 'Cần xác minh phiên (tác vụ nền)' if tooltip else 'Cần xác minh phiên'
@@ -319,15 +325,17 @@ class AccountTable(QTableView):
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(35)
+        self.verticalHeader().setDefaultSectionSize(42)
         header = self.horizontalHeader()
-        header.setMinimumSectionSize(26)
-        header.setMinimumHeight(34)
+        header.setMinimumSectionSize(32)
+        header.setMinimumHeight(38)
         header.setSectionsMovable(True)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for index, width in enumerate(WIDTHS):
             self.setColumnWidth(index, width)
         header.moveSection(header.visualIndex(SESSION_COLUMN), 3)
+        for index in DEFAULT_HIDDEN_COLUMNS:
+            self.setColumnHidden(index, True)
         self.selectionModel().selectionChanged.connect(lambda *_: self.selection_changed.emit())
         self.account_model.checked.connect(self.selection_changed)
         self.doubleClicked.connect(lambda idx: self.open_detail(idx))

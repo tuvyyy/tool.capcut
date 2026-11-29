@@ -151,7 +151,8 @@ def add_account(window):
             raise WorkflowError('Email đã tồn tại. Nếu đã lưu trữ, có thể khôi phục trong bảng.')
 
     if dialog.show_for(save, 'Thêm'):
-        window.saved('Đã thêm tài khoản.')
+        window.saved('Đã thêm tài khoản. Mở Chi tiết → Thiết lập phiên đăng nhập cho tài khoản mới.'
+                     if not window.demo else 'Đã thêm tài khoản.')
 
 
 def edit_accounts(window, records):

@@ -1,4 +1,5 @@
 from datetime import datetime
+from time import monotonic
 from uuid import uuid4
 
 from sqlalchemy import func, insert, select, update
@@ -11,7 +12,7 @@ from app.providers.inspection_provider import VerificationRequired
 
 WAITING = ('QUEUED', 'PAUSED')
 TERMINAL = ('SUCCESS', 'FAILED', 'CANCELLED', 'MANUAL_REVIEW', 'UNKNOWN',
-            'VERIFICATION_REQUIRED', 'PROVIDER_UNAVAILABLE')
+            'VERIFICATION_REQUIRED', 'PROVIDER_UNAVAILABLE', 'NEEDS_LOGIN')
 
 
 class TaskStore:
@@ -79,12 +80,35 @@ class TaskStore:
             session.execute(update(TaskRecord).where(TaskRecord.id == identifier).values(
                 status='RUNNING', worker_id=worker_id, attempts=attempts, updated_at=utc_now()))
 
-    def finished(self, identifier, account_id, worker_id, status, detail, inspection=None):
+    def progress(self, identifier, account_id, worker_id, stage, *, outcome='RUNNING',
+                 elapsed_ms=0, session_state=None, browser=None):
+        with self.db.write() as session:
+            task = session.get(TaskRecord, identifier)
+            task.stage, task.stage_elapsed_ms, task.updated_at = stage, elapsed_ms, utc_now()
+            task.detail = f'{stage} · {outcome} · {elapsed_ms} ms'
+            account = session.get(Account, account_id)
+            if session_state:
+                account.session_state = session_state
+                if stage in {'SESSION_CHECKED', 'IDENTITY_CHECKED'}:
+                    account.session_checked_at = utc_now()
+            if browser in {'msedge', 'chrome'}:
+                account.session_browser = browser
+            log(session, 'Inspection stage', task.detail, account_id=account_id,
+                worker_id=worker_id, task_id=identifier)
+
+    def abandon_running(self, identifiers):
+        with self.db.write() as session:
+            session.execute(update(TaskRecord).where(TaskRecord.id.in_(identifiers),
+                TaskRecord.status == 'RUNNING').values(status='UNKNOWN', detail='WORKER_ABORTED',
+                                                       failure_stage=TaskRecord.stage, updated_at=utc_now()))
+
+    def finished(self, identifier, account_id, worker_id, status, detail, inspection=None, *, failure_stage=''):
+        save_started = monotonic()
         detail = redact(detail)
         with self.db.write() as session:
             task = session.get(TaskRecord, identifier)
             account = session.get(Account, account_id)
-            if status == 'SUCCESS' and task.kind in {'CHECK_OFFER', 'CHECK_CHECKOUT'} and account and not account.demo and inspection is None:
+            if status == 'SUCCESS' and task.kind in {'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'} and account and not account.demo and inspection is None:
                 status, detail = 'FAILED', 'Tác vụ chưa trả về kết quả đọc dữ liệu.'
             if status == 'SUCCESS' and inspection is not None:
                 try:
@@ -121,7 +145,23 @@ class TaskStore:
                         subscription_state=inspection.subscription_state,
                         subscription_read_status=inspection.subscription_read_status,
                         checkout_read_status=inspection.checkout_read_status, checkout_reason=inspection.checkout_reason))
+                    account.session_state, account.session_checked_at = 'SESSION_VALID', utc_now()
+            if account and not account.demo and status != 'SUCCESS':
+                reason = detail.split(' · ', 1)[0]
+                states = {'PROFILE_NOT_CREATED': 'PROFILE_NOT_CREATED', 'NEEDS_LOGIN': 'NOT_AUTHENTICATED',
+                          'PROFILE_BUSY': 'PROFILE_BUSY', 'SECURITY': 'IDENTITY_MISMATCH',
+                          'CAPTCHA': 'VERIFICATION_REQUIRED', 'MFA': 'VERIFICATION_REQUIRED',
+                          'HTTP_403': 'ACCESS_RESTRICTED', 'HTTP_429': 'ACCESS_RESTRICTED',
+                          'ACCESS_DENIED': 'ACCESS_RESTRICTED', 'EXPIRED': 'SESSION_EXPIRED'}
+                if reason != 'CHECKOUT_RESTRICTED':
+                    account.session_state = states.get(reason, 'SESSION_UNKNOWN')
+                    account.session_checked_at = utc_now()
+            if status == 'SUCCESS' and inspection is not None:
+                task.stage, task.stage_elapsed_ms = 'DATA_SAVED', int((monotonic() - save_started) * 1000)
+                log(session, 'Inspection stage', f'DATA_SAVED · OK · {task.stage_elapsed_ms} ms',
+                    account_id=account_id, worker_id=worker_id, task_id=identifier)
             task.status, task.detail, task.updated_at = status, detail, utc_now()
+            task.failure_stage = failure_stage if status != 'SUCCESS' else ''
             log(session, 'Tác vụ', detail, 'INFO' if status == 'SUCCESS' else 'WARNING',
                 account_id=account_id, worker_id=worker_id, task_id=identifier)
         return status

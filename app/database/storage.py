@@ -8,7 +8,7 @@ from uuid import uuid4
 from app.core.state_machine import WorkflowError
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -57,6 +57,17 @@ V9_INSPECTION_COLUMNS = {
 V10_ACCOUNT_COLUMNS = {
     'checkout_access_status': "VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'",
     'checkout_access_reason': "VARCHAR(120) NOT NULL DEFAULT ''",
+}
+
+V11_ACCOUNT_COLUMNS = {
+    'session_state': "VARCHAR(24) NOT NULL DEFAULT 'SESSION_UNKNOWN'",
+    'session_browser': "VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'",
+    'session_checked_at': 'DATETIME',
+}
+V11_TASK_COLUMNS = {
+    'stage': "VARCHAR(24) NOT NULL DEFAULT ''",
+    'stage_elapsed_ms': 'INTEGER NOT NULL DEFAULT 0',
+    'failure_stage': "VARCHAR(24) NOT NULL DEFAULT ''",
 }
 
 
@@ -122,6 +133,10 @@ def migrate_schema(path):
                 V7_ACCOUNT_COLUMNS if version < 7 else {})
             if version < 10:
                 tables['accounts'].update(V10_ACCOUNT_COLUMNS)
+            if version < 11:
+                tables['accounts'].update(V11_ACCOUNT_COLUMNS)
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks' AND type='table'").fetchone():
+                    tables['tasks'] = V11_TASK_COLUMNS
             has_inspections = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_inspections'"
             ).fetchone()

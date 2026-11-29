@@ -31,6 +31,7 @@ class VerificationRequired(Exception):
         'MFA': 'CapCut yêu cầu xác thực nhiều bước.',
         'EXPIRED': 'Phiên đăng nhập đã hết hạn.',
         'NEEDS_LOGIN': 'Hồ sơ chưa đăng nhập hoặc phiên đã đăng xuất.',
+        'PROFILE_NOT_CREATED': 'Chưa tạo hồ sơ. Dùng Thiết lập phiên để đăng nhập lần đầu.',
         'ACCESS_DENIED': 'CapCut từ chối truy cập hoặc giới hạn tần suất (403/429).',
         'HTTP_403': 'Nguồn tài khoản trả HTTP 403.',
         'HTTP_429': 'Nguồn tài khoản trả HTTP 429.',

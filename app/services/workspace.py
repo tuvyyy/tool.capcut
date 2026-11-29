@@ -67,11 +67,12 @@ class Workspace:
 
     def latest_tasks(self):
         with self.db.read() as session:
-            ranked = select(TaskRecord.account_id, TaskRecord.status, TaskRecord.kind, func.row_number().over(
+            phase = func.coalesce(func.nullif(TaskRecord.failure_stage, ''), TaskRecord.stage).label('stage')
+            ranked = select(TaskRecord.account_id, TaskRecord.status, TaskRecord.kind, phase, func.row_number().over(
                 partition_by=TaskRecord.account_id, order_by=(TaskRecord.updated_at.desc(), TaskRecord.id.desc())
             ).label('rank')).subquery()
-            result = session.execute(select(ranked.c.account_id, ranked.c.status, ranked.c.kind).where(ranked.c.rank == 1))
-            return {identifier: (state, kind) for identifier, state, kind in result}
+            result = session.execute(select(ranked.c.account_id, ranked.c.status, ranked.c.kind, ranked.c.stage).where(ranked.c.rank == 1))
+            return {identifier: (state, kind, stage) for identifier, state, kind, stage in result}
 
     def latest_inspections(self):
         with self.db.read() as session:
@@ -80,7 +81,7 @@ class Workspace:
             ranked = select(TaskRecord.id, TaskRecord.account_id, TaskRecord.status, TaskRecord.detail,
                             func.row_number().over(partition_by=TaskRecord.account_id,
                                 order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc())).label('rank')
-                            ).where(TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT'})).subquery()
+                            ).where(TaskRecord.kind.in_({'CHECK_OFFER', 'CHECK_CHECKOUT', 'SETUP_SESSION'})).subquery()
             attempts = {row.account_id: row for row in session.execute(select(ranked).where(ranked.c.rank == 1))}
             for record in rows:
                 attempt = attempts.get(record.account_id)

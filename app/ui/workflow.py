@@ -89,25 +89,33 @@ class WorkflowPanel(QFrame):
         super().__init__()
         self.setObjectName('workflow')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(6)
-        steps = row(7)
-        self.steps = []
-        for index, name in enumerate(STAGES, 1):
-            chip = label(f'{index:02d}  {name}', 'workflowStep')
-            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            steps.addWidget(chip, 1)
-            self.steps.append(chip)
-        layout.addLayout(steps)
-        lead = row()
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(7)
+        lead = row(10)
+        self.stage_badge = label('Bước 1/6 · Nhập tài khoản', 'workflowStage')
+        lead.addWidget(self.stage_badge)
         self.message = label('', 'workflowMessage')
         self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.continue_button = button('Tiếp tục xử lý', window.continue_work, True)
         lead.addWidget(self.message, 1)
         lead.addWidget(self.continue_button)
         layout.addLayout(lead)
+        steps = row(5)
+        self.steps = []
+        for index, name in enumerate(STAGES, 1):
+            chip = label('', 'workflowStep')
+            chip.setFixedHeight(5)
+            chip.setToolTip(f'Bước {index}/6 · {name}')
+            steps.addWidget(chip, 1)
+            self.steps.append(chip)
+        layout.addLayout(steps)
 
     def show_step(self, step):
+        stage_index = min(max(step.index, 0), len(STAGES) - 1)
+        if step.index >= len(STAGES):
+            self.stage_badge.setText('Hoàn tất · 6/6')
+        else:
+            self.stage_badge.setText(f'Bước {stage_index + 1}/6 · {STAGES[stage_index]}')
         for index, chip in enumerate(self.steps):
             phase = ('unconfirmed' if index in step.unconfirmed else 'passed' if index < step.index else
                      'current' if index == step.index else 'upcoming')
@@ -117,6 +125,6 @@ class WorkflowPanel(QFrame):
                 chip.style().polish(chip)
             chip.setToolTip(('Chưa có dữ liệu đối soát' if phase == 'unconfirmed' else
                              'Đã qua' if phase == 'passed' else 'Bước hiện tại' if phase == 'current' else 'Bước sau')
-                            + ' · ' + STAGES[index])
+                            + f' · Bước {index + 1}/6: {STAGES[index]}')
         self.continue_button.setEnabled(bool(step.action and not step.disabled))
         self.continue_button.setToolTip(step.disabled or step.detail)

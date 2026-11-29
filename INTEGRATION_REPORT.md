@@ -1,5 +1,19 @@
 # AccRe V4 · Kiểm chứng tích hợp
 
+## Onboarding và kiểm tra nền sau baseline 5c48087
+
+Đã tái hiện riêng hai lỗi. Hồ sơ có phiên hợp lệ bị lớp SSR tạm thời chặn click avatar. Hồ sơ còn lại điều hướng từ trang riêng về trang công khai HTTP 200 và chưa được xác thực. Bộ đọc chọn avatar đã hydrate, giới hạn thời gian chờ xác thực, trả NEEDS_LOGIN cho redirect công khai và giữ UNKNOWN khi chỉ thiếu DOM mà chưa có bằng chứng đăng xuất.
+
+AccRe có thao tác **Thiết lập phiên đăng nhập** trong chi tiết tài khoản. Chủ tài khoản đăng nhập vào hồ sơ riêng, provider tự đọc danh tính, chờ đóng context lưu phiên rồi xác minh lại bằng headless cùng executable và profile. Tác vụ nền thông thường không mở cửa sổ. Khóa profile vẫn áp dụng xuyên tiến trình.
+
+Schema v11 thêm trạng thái phiên, browser đã dùng, thời điểm kiểm tra và giai đoạn/timing/nguyên nhân lỗi của task. Worker phát cập nhật theo từng hồ sơ. Quan sát đã kiểm chứng trước deadline được giữ khi cleanup kéo dài, nhưng lỗi đóng context và yêu cầu dừng vẫn không được coi là thành công. Kết quả cũ được bảo toàn với STALE khi lượt mới thất bại.
+
+Nghiệm thu MainWindow → TaskManager → provider → SQLite → bảng bằng hai profile thật, hai worker, timeout đọc 25 giây và bản sao SQLite. Hồ sơ #1 SESSION_VALID, Free/PARTIAL, UID khớp liên kết, tự lưu và hiển thị sau 27,883 giây gồm 4,217 giây cleanup. Hồ sơ #2 NOT_AUTHENTICATED/NEEDS_LOGIN tại SESSION_CHECKED, tổng 27,040 giây gồm 18,859 giây cleanup. Cửa sổ thiết lập chưa ghi nhận đăng nhập thành công của chủ hồ sơ #2. Chưa có hai phiên Live hợp lệ độc lập để xác nhận kiểm tra nhiều tài khoản đã đăng nhập.
+
+Người dùng đã gỡ Dừng khẩn cấp trước lượt này. Giá trị false được giữ nguyên, cùng khóa checkout RESTRICTED của hồ sơ #1. Không chạy checkout, mua gói, thanh toán hoặc hủy subscription. [Chi tiết kiểm chứng](docs/background-account-checker.md).
+
+Sau phát hành, đã kích hoạt nút Bắt đầu bằng MainWindow từ source đã build trên SQLite chính. Hồ sơ #1 tự lưu Free/PARTIAL và cập nhật bảng trong 20.616 ms. Hồ sơ #2 kết thúc NEEDS_LOGIN tại SESSION_CHECKED trong 10.440 ms. Schema chính của Live/Simulation lên v11, mọi bản ghi cũ được đối chiếu giữ nguyên. JSON đã che tại `data/onboarding-production-result.json`. Smoke test và browser smoke của EXE chính thức đều PASS. Phiên Live thứ hai sau đăng nhập và giá tài khoản trong lượt cuối vẫn chưa được kiểm chứng.
+
 ## Ổn định tích hợp sau baseline 01f8cff
 
 Đã lưu hạn chế checkout từ trace cũ cho hồ sơ có UID đã liên kết. Checkout của hồ sơ đó bị chặn trước khi tạo context, trong khi quyền đọc tài khoản được kiểm tra độc lập. Lượt checkout cũ có bằng chứng thông báo hạn chế của CapCut. HTTP 403/429, CAPTCHA/MFA và hết hạn phiên chưa được xác nhận trong trace đó.

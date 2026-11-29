@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from time import monotonic
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlsplit
@@ -76,10 +77,10 @@ CAPCUT_STATE_PROBE = """() => {
     const verification = captchaSelectors.some(sel => [...document.querySelectorAll(sel)].some(visible));
     const avatar = [...document.querySelectorAll('.user-avatar, .lv-avatar')].find(visible);
     const upgradeBtn = [...document.querySelectorAll('button.credit-section')].find(visible);
-    const loginButtons = [...document.querySelectorAll('button, a')].filter(el => {
+    const loginButtons = [...document.querySelectorAll('button, a, [role="button"]')].filter(el => {
         if (!visible(el)) return false;
         const t = (el.innerText || '').trim().toLowerCase();
-        return t === 'sign in' || t === 'log in' || t === 'sign up' || t === 'đăng nhập';
+        return /^(sign in|log in|đăng nhập)(\b|$)/i.test(t);
     });
     return {
         url: location.href,
@@ -88,6 +89,7 @@ CAPCUT_STATE_PROBE = """() => {
         has_avatar: Boolean(avatar),
         has_upgrade_button: Boolean(upgradeBtn),
         has_login_prompt: loginButtons.length > 0 && !avatar,
+        public_landing: location.pathname === '/' && !avatar,
     };
 }"""
 
@@ -278,15 +280,16 @@ def read_capcut_account_uid(page, timeout_ms, checkpoint=None):
         return None
     if checkpoint:
         checkpoint()
+    deadline = monotonic() + timeout_ms / 1000
     try:
-        response = page.goto(CAPCUT_SETTINGS_URL, wait_until="domcontentloaded", timeout=min(timeout_ms, 8_000))
+        response = page.goto(CAPCUT_SETTINGS_URL, wait_until="domcontentloaded", timeout=min(timeout_ms, 4_500))
         if not response or response.status >= 400 or origin(page.url) != origin(CAPCUT_SETTINGS_URL):
             return None
         if checkpoint:
             checkpoint()
         uid = page.wait_for_function(
             f"() => ({CAPCUT_UID_SNAPSHOT})() || false",
-            timeout=min(timeout_ms, 5_000),
+            timeout=max(1, min(5_000, int((deadline - monotonic()) * 1000))),
             polling=200,
         ).json_value()
         return str(uid).strip() if uid else None
@@ -311,13 +314,17 @@ def _wait_cancellable(page, expression, timeout_ms, checkpoint=None, polling_ms=
 
 
 def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, checkpoint=None,
-                           read_uid=False, inspect_checkout=False, expected_uid=''):
+                           read_uid=False, inspect_checkout=False, expected_uid='', remaining_ms=None):
     """Read authenticated CapCut web account UI (identity, membership, in-app pricing) strictly read-only."""
     allowed_origin = origin(url)
+    def budget(cap, reserve=1500):
+        return max(1, min(cap, remaining_ms() - reserve)) if remaining_ms else min(cap, timeout_ms)
+
     if checkpoint:
         checkpoint()
+    steps["PAGE_LOADED"] = "RUNNING"
     try:
-        response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        response = page.goto(url, wait_until="domcontentloaded", timeout=budget(12_000))
     except TimeoutError as exc:
         steps["PAGE_LOADED"] = "FAILED"
         return result("NAVIGATION_TIMEOUT", failed_step="PAGE_LOADED", error_message=str(exc), steps=steps)
@@ -348,6 +355,7 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         steps["PAGE_LOADED"] = "FAILED"
         return result("NAVIGATION_FAILED", failed_step="PAGE_LOADED", steps=steps, **details)
     steps["PAGE_LOADED"] = "OK"
+    steps["SESSION_VALID"] = "RUNNING"
 
     # Wait for authenticated workspace shell or login/verification prompt
     probe = None
@@ -355,7 +363,7 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         probe = _wait_cancellable(
             page,
             f"() => {{ const s = ({CAPCUT_STATE_PROBE})(); return (s.verification || s.has_avatar || s.has_login_prompt) ? s : false; }}",
-            timeout_ms,
+            budget(6_000),
             checkpoint=checkpoint,
             polling_ms=200,
         )
@@ -379,19 +387,26 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         return result("VERIFICATION_REQUIRED", failed_step="SESSION_VALID", steps=steps, **details)
     if not probe.get("has_avatar"):
         steps["SESSION_VALID"] = "FAILED"
-        status = "NEEDS_LOGIN" if probe.get("has_login_prompt") or "/login" in details["final_url"].lower() else "IDENTITY_NOT_VISIBLE"
+        public_redirect = probe.get("public_landing") and urlsplit(url).path != '/'
+        status = "NEEDS_LOGIN" if public_redirect or probe.get("has_login_prompt") or "/login" in details["final_url"].lower() else "IDENTITY_NOT_VISIBLE"
+        details["session_reason"] = "PUBLIC_REDIRECT" if public_redirect else "AUTHENTICATION_NOT_CONFIRMED"
         return result(status, authenticated=False if status == "NEEDS_LOGIN" else None, failed_step="SESSION_VALID", steps=steps, **details)
     steps["SESSION_VALID"] = "OK"
 
     if checkpoint:
         checkpoint()
     # Open account dropdown menu (read-only) to read identity and VIP indicator
+    steps["IDENTITY_VERIFIED"] = "RUNNING"
     try:
-        page.locator(".user-avatar, .lv-avatar").first.click(timeout=min(timeout_ms, 8_000))
+        # Prefer the hydrated avatar and let Playwright wait for real actionability.
+        # SSR skeletons may cover the client control while hydration is pending.
+        avatar = page.locator('.user-avatar:not(#ssr-root *)')
+        target = avatar.first if avatar.count() else page.locator(".user-avatar, .lv-avatar").first
+        target.click(timeout=budget(14_000))
         menu = _wait_cancellable(
             page,
             f"() => {{ const m = ({CAPCUT_MENU_SNAPSHOT})(); return (m.email || m.display_name || m.has_sign_out) ? m : false; }}",
-            min(timeout_ms, 8_000),
+            budget(5_000),
             checkpoint=checkpoint,
             polling_ms=150,
         )
@@ -425,6 +440,19 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
             steps=steps,
             **details,
         )
+    if read_uid or inspect_checkout:
+        uid_page = page.context.new_page()
+        try:
+            uid = read_capcut_account_uid(uid_page, budget(8_000), checkpoint=checkpoint)
+        finally:
+            uid_page.close()
+        if uid:
+            details["account_uid"] = uid
+        if expected_uid and uid != expected_uid:
+            steps["IDENTITY_VERIFIED"] = "FAILED"
+            return result("IDENTITY_MISMATCH" if uid else "IDENTITY_NOT_VISIBLE", authenticated=True,
+                          failed_step="IDENTITY_VERIFIED", error_message="UID_MISMATCH" if uid else "UID_NOT_VISIBLE",
+                          steps=steps, **details)
     steps["IDENTITY_VERIFIED"] = "OK"
 
     if checkpoint:
@@ -433,16 +461,17 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     menu_tier = "FREE" if menu.get("not_vip") else None
     modal_data = None
     modal_error = None
+    steps["MEMBERSHIP_READ"] = "RUNNING"
     try:
         page.keyboard.press("Escape")
         page.wait_for_timeout(300)
         upgrade_trigger = page.locator("button.credit-section").first
-        if upgrade_trigger.count() > 0:
-            upgrade_trigger.click(timeout=min(timeout_ms, 8_000))
+        if upgrade_trigger.count() > 0 and (not remaining_ms or remaining_ms() > 3_000):
+            upgrade_trigger.click(timeout=budget(4_000))
             modal_data = _wait_cancellable(
                 page,
                 f"() => {{ const m = ({CAPCUT_MODAL_SNAPSHOT})(); return (m && m.plans && m.plans.length > 0) ? m : false; }}",
-                min(timeout_ms, 10_000),
+                budget(5_000),
                 checkpoint=checkpoint,
                 polling_ms=200,
             )
@@ -522,16 +551,6 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     if current_details.count() == 1 and current_details.is_visible():
         details['subscription'].update(read_subscription_dom(current_details))
 
-    if read_uid or inspect_checkout:
-        # Keep the modal intact while establishing the UID before checkout entry.
-        uid_page = page.context.new_page() if inspect_checkout else page
-        try:
-            uid = read_capcut_account_uid(uid_page, min(timeout_ms, 8_000), checkpoint=checkpoint)
-        finally:
-            if uid_page != page:
-                uid_page.close()
-        if uid:
-            details["account_uid"] = uid
     if inspect_checkout:
         uid = details.get("account_uid")
         trusted = bool(uid) and ((expected_uid and uid == expected_uid) or

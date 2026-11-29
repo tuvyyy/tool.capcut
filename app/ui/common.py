@@ -11,6 +11,11 @@ from app.core.state_machine import OfferState, State, VERIFIED_CANCELLATION, Wor
 
 
 STATE_LABELS = {
+    'SETUP_SESSION': 'Thiết lập phiên', 'PROFILE_NOT_CREATED': 'Chưa tạo hồ sơ',
+    'PROFILE_CREATED': 'Đã tạo hồ sơ', 'NOT_AUTHENTICATED': 'Cần thiết lập đăng nhập',
+    'SESSION_VALID': 'Phiên hợp lệ', 'SESSION_EXPIRED': 'Phiên hết hiệu lực',
+    'PROFILE_BUSY': 'Hồ sơ đang sử dụng', 'IDENTITY_MISMATCH': 'Sai danh tính',
+    'ACCESS_RESTRICTED': 'Truy cập bị hạn chế', 'SESSION_UNKNOWN': 'Chưa xác định phiên',
     'PENDING': 'Chờ xử lý', 'PAYMENT_PENDING': 'Chờ đối soát', 'PAID': 'Đã thanh toán',
     'PRO_VERIFIED': 'Đã xác minh Pro', 'CANCEL_PENDING': 'Đang chờ xác minh hủy',
     'CANCEL_VERIFIED': 'Đã xác minh hủy', 'COMPLETED': 'Hoàn tất', 'PAYMENT_FAILED': 'Thanh toán lỗi',
@@ -124,16 +129,25 @@ def row(spacing=6):
     return layout
 
 
-def button(text, callback=None, primary=False, tip=''):
+def button(text, callback=None, primary=False, tip='', ghost=False):
     widget = QPushButton(text)
     widget.setMinimumHeight(34)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if primary:
         widget.setProperty('primary', True)
+    if ghost:
+        widget.setProperty('ghost', True)
     if tip:
         widget.setToolTip(tip)
     if callback is not None:
         widget.clicked.connect(callback)
+    return widget
+
+
+def pill(text, tone=''):
+    widget = label(text, 'pill')
+    if tone:
+        widget.setProperty('tone', tone)
     return widget
 
 

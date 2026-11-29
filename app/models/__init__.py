@@ -19,6 +19,9 @@ class Account(Base):
     __tablename__ = 'accounts'
     checkout_access_status: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
     checkout_access_reason: Mapped[str] = mapped_column(String(120), default='')
+    session_state: Mapped[str] = mapped_column(String(24), default='PROFILE_NOT_CREATED')
+    session_browser: Mapped[str] = mapped_column(String(16), default='UNKNOWN')
+    session_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(254), unique=True)
@@ -187,3 +190,6 @@ class TaskRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     detail: Mapped[str] = mapped_column(Text, default='')
+    stage: Mapped[str] = mapped_column(String(24), default='')
+    stage_elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    failure_stage: Mapped[str] = mapped_column(String(24), default='')

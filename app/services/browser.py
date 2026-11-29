@@ -172,7 +172,8 @@ class Browser(QObject):
         self._ensure_loop()
         self.changed.emit(account.id, 'OPENING', 'Đang mở hồ sơ trình duyệt.')
         asyncio.run_coroutine_threadsafe(
-            self._navigate(request, account.id, key, url, visible or url in OFFICIAL_PAGES, timeout), self.loop)
+            self._navigate(request, account.id, key, url, visible or url in OFFICIAL_PAGES, timeout,
+                           getattr(account, 'session_browser', 'UNKNOWN')), self.loop)
         return request
 
     def probe(self, timeout):
@@ -203,7 +204,7 @@ class Browser(QObject):
                 self.playwright = await async_playwright().start()
             return self.playwright
 
-    async def _navigate(self, request, identifier, key, url, visible, timeout):
+    async def _navigate(self, request, identifier, key, url, visible, timeout, preferred='UNKNOWN'):
         operation = asyncio.current_task()
         self.requests.add(operation)
         try:
@@ -211,9 +212,9 @@ class Browser(QObject):
                 try:
                     async with asyncio.timeout(timeout):
                         if url in OFFICIAL_PAGES:
-                            await self._open_native(identifier, key, url)
+                            await self._open_native(identifier, key, url, preferred)
                         else:
-                            await self._load_page(identifier, key, url, visible, timeout)
+                            await self._load_page(identifier, key, url, visible, timeout, preferred)
                 except (TimeoutError, PlaywrightTimeout):
                     await self._error(identifier, 'TIMEOUT', request,
                                       'Hết thời gian mở trang. Kiểm tra kết nối và đối soát nếu đã mở checkout.')
@@ -240,14 +241,14 @@ class Browser(QObject):
         finally:
             self.requests.discard(operation)
 
-    async def _load_page(self, identifier, key, url, visible, timeout):
+    async def _load_page(self, identifier, key, url, visible, timeout, preferred='UNKNOWN'):
         package = await self._runtime()
         current = self.contexts.get(identifier)
         if current and current[1] != visible:
             await self._close_context(identifier)
             current = None
         if not current:
-            executable = self._executable()
+            executable = self._executable(preferred) if preferred in {'msedge', 'chrome'} else self._executable()
             self.profile_root.mkdir(parents=True, exist_ok=True)
             lease = ProfileLease(self.profile_root / key)
             lease.__enter__()
@@ -273,7 +274,7 @@ class Browser(QObject):
         if visible:
             await page.bring_to_front()
 
-    async def _open_native(self, identifier, key, url):
+    async def _open_native(self, identifier, key, url, preferred='UNKNOWN'):
         if identifier in self.contexts:
             await self._close_context(identifier)
         owned = self.native.get(identifier)
@@ -283,7 +284,8 @@ class Browser(QObject):
         if owned:
             await self._close_context(identifier)
         self.profile_root.mkdir(parents=True, exist_ok=True)
-        owned = BrowserProcess(self._executable(), self.profile_root / key, url)
+        executable = self._executable(preferred) if preferred in {'msedge', 'chrome'} else self._executable()
+        owned = BrowserProcess(executable, self.profile_root / key, url)
         self.native[identifier] = owned
         while not owned.windows():
             if owned.poll() is not None:
@@ -432,9 +434,11 @@ class Browser(QObject):
             self.loop.call_soon(self.loop.stop)
 
     @staticmethod
-    def _executable():
+    def _executable(preferred=None):
         for exe, relative in [('msedge.exe', 'Microsoft/Edge/Application/msedge.exe'),
                               ('chrome.exe', 'Google/Chrome/Application/chrome.exe')]:
+            if preferred in {'msedge', 'chrome'} and exe != preferred + '.exe':
+                continue
             path = shutil.which(exe)
             if path:
                 return Path(path)

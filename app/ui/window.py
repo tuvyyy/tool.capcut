@@ -35,12 +35,12 @@ def app_mark():
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor('#a2c1ff'))
-    painter.drawRoundedRect(1, 1, 46, 46, 11, 11)
-    painter.setPen(QPen(QColor('#172641'), 2.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.drawLine(24, 12, 13, 33)
-    painter.drawLine(24, 12, 35, 33)
-    painter.drawLine(17, 27, 31, 27)
+    painter.setBrush(QColor('#2563eb'))
+    painter.drawRoundedRect(2, 2, 44, 44, 12, 12)
+    painter.setPen(QPen(QColor('#ffffff'), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawLine(24, 13, 14, 34)
+    painter.drawLine(24, 13, 34, 34)
+    painter.drawLine(17.5, 27.5, 30.5, 27.5)
     painter.end()
     return image
 
@@ -74,8 +74,8 @@ class MainWindow(QMainWindow):
         root.setObjectName('stage')
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(16, 12, 16, 10)
-        outer.setSpacing(9)
+        outer.setContentsMargins(18, 14, 18, 14)
+        outer.setSpacing(10)
         outer.addWidget(self.make_header())
         self.scope_index = self.scope.currentIndex()
         self.stats = Statistics(self)
@@ -91,13 +91,14 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.risk_hint)
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(6)
+        self.splitter.setHandleWidth(8)
         self.splitter.addWidget(self.make_accounts())
         self.logs = LogPanel(self)
+        self.logs.hide()
         self.splitter.addWidget(self.logs)
         self.splitter.setStretchFactor(0, 5)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([410, 120])
+        self.splitter.setStretchFactor(1, 2)
+        self.splitter.setSizes([520, 180])
         outer.addWidget(self.splitter, 1)
         self.drawer = Drawer(self)
         self.drawer.setParent(root)
@@ -136,77 +137,107 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName('top')
         line = row(10)
-        line.setContentsMargins(12, 7, 12, 7)
+        line.setContentsMargins(14, 9, 14, 9)
         mark = label()
-        mark.setPixmap(app_mark().scaled(30, 30, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        mark.setPixmap(app_mark().scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         line.addWidget(mark)
-        line.addWidget(label('AccRe  CapCut Manager', 'brand'))
-        line.addWidget(label('V4', 'version'))
-        line.addStretch()
+        line.addWidget(label('AccRe', 'brand'))
+        line.addWidget(label('V4.3', 'version'))
+        line.addSpacing(6)
         self.health = label('●  Sẵn sàng', 'topStatus')
         line.addWidget(self.health)
+        line.addStretch()
         self.scope = choices([(False, 'Tài khoản thật'), (True, 'Mô phỏng')],
                              self.preferences.value('simulation_v3', True, bool))
         self.scope.setAccessibleName('Chế độ dữ liệu')
         self.scope.setToolTip('Hai chế độ dùng cơ sở dữ liệu riêng.')
         line.addWidget(self.scope)
-        self.sessions_button = button('Phiên trình duyệt', self.show_sessions)
+        self.sessions_button = button('Phiên', self.show_sessions, ghost=True, tip='Xem và đóng cửa sổ CapCut đang mở')
         line.addWidget(self.sessions_button)
-        line.addWidget(button('Cài đặt', self.show_settings))
-        line.addWidget(button('Trợ giúp', self.show_help))
+        self.logs_button = button('Nhật ký', self.toggle_logs, ghost=True, tip='Ẩn hoặc hiện bảng nhật ký hoạt động')
+        self.logs_button.setCheckable(True)
+        line.addWidget(self.logs_button)
+        line.addWidget(button('Cài đặt', self.show_settings, ghost=True))
+        line.addWidget(button('Hướng dẫn', self.show_help, ghost=True))
         header.setLayout(line)
         return header
 
+    def toggle_logs(self, checked=None):
+        visible = (not self.logs.isVisible()) if checked is None else bool(checked)
+        self.logs.setVisible(visible)
+        self.logs_button.setChecked(visible)
+        if visible:
+            self.splitter.setSizes([max(260, self.height() - 360), 190])
+
     def make_accounts(self):
-        pane = QWidget()
+        pane = QFrame()
+        pane.setObjectName('surfaceCard')
         layout = QVBoxLayout(pane)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
         self.actions = {}
-        first = row(7)
-        first.addWidget(label('Tài khoản', 'sectionTitle'))
+
+        # Primary bar: Start + Import/Add on left, Search + Filter + Export/Columns on right
+        primary = row(8)
+        self.start = button('Bắt đầu', self.start_tasks, True)
+        primary.addWidget(self.start)
+        self.kind = choices([(None, 'Chọn tác vụ'), ('CHECK_ACCOUNT', 'Kiểm tra dữ liệu'),
+                             ('CHECK_OFFER', 'Kiểm tra hàng loạt'),
+                             ('CHECK_CHECKOUT', 'Đọc checkout Live (một tài khoản)')],
+                            'CHECK_OFFER' if not self.demo else None)
+        self.kind.currentIndexChanged.connect(self.update_execution)
+        self.kind.setToolTip('Chạy cho dòng đã chọn hoặc toàn bộ tài khoản đang hoạt động.')
+        self.kind.setMinimumWidth(165)
+        primary.addWidget(self.kind)
         for key, text, callback in [('import', 'Nhập tệp', self.choose_import),
-                                    ('add', 'Thêm', lambda: accounts.add_account(self)),
-                                    ('edit', 'Sửa', self.edit_selection),
-                                    ('delete', 'Lưu trữ', self.delete_selection)]:
-            self.actions[key] = button(text, callback, primary=key == 'import')
-            first.addWidget(self.actions[key])
-        first.addStretch()
+                                    ('add', '+ Thêm', lambda: accounts.add_account(self))]:
+            self.actions[key] = button(text, callback)
+            primary.addWidget(self.actions[key])
+        primary.addStretch()
         self.search = field(placeholder='Tìm email, nhãn, ghi chú…')
-        self.search.setMinimumWidth(110)
-        self.search.setMaximumWidth(300)
-        first.addWidget(self.search, 2)
-        self.filter = choices([('', 'Tất cả trạng thái'), ('unchecked', 'Chưa kiểm tra'), ('offer', 'Có ưu đãi'),
+        self.search.setMinimumWidth(160)
+        self.search.setMaximumWidth(280)
+        primary.addWidget(self.search, 1)
+        self.filter = choices([('', 'Tất cả'), ('unchecked', 'Chưa kiểm tra'), ('offer', 'Có ưu đãi'),
                                ('pro', 'Đã lên Pro'), ('unpaid', 'Chưa thanh toán'), ('attention', 'Cần xử lý'),
                                ('renewal_review', 'Cần xác minh hủy'), ('expiry', 'Sắp hết hạn'),
                                ('completed', 'Hoàn tất'), ('failed', 'Có lỗi'), ('archived', 'Đã lưu trữ')], '')
-        first.addWidget(self.filter)
+        primary.addWidget(self.filter)
         self.renewal_filter = choices([('', 'Gia hạn'), ('ON', 'Đang bật'), ('UNVERIFIED', 'Chưa xác minh'),
                                        ('OFF', 'Đã tắt'), ('due', 'Sắp gia hạn'), ('UNKNOWN', 'Chưa rõ')], '')
-        self.renewal_filter.setToolTip('Lọc theo tình trạng tự gia hạn và ngày gia hạn đã quan sát.')
-        first.addWidget(self.renewal_filter)
-        first.addWidget(button('Cột', self.columns, tip='Ẩn hoặc hiện cột trong bảng'))
-        layout.addLayout(first)
-        second = row(7)
+        self.renewal_filter.setToolTip('Lọc theo tình trạng tự gia hạn.')
+        primary.addWidget(self.renewal_filter)
+        self.actions['export'] = button('Xuất', self.export_menu, ghost=True, tip='Xuất CSV / Excel / TXT')
+        primary.addWidget(self.actions['export'])
+        primary.addWidget(button('Cột', self.columns, ghost=True, tip='Ẩn hoặc hiện thêm cột kỹ thuật'))
+        layout.addLayout(primary)
+
+        # Contextual selection bar (shown only when 1+ rows are selected)
+        self.selection_bar = QFrame()
+        self.selection_bar.setObjectName('selectionBar')
+        sel_row = row(6)
+        sel_row.setContentsMargins(10, 6, 10, 6)
+        self.selection_label = label('Đã chọn 0 tài khoản', 'bodyValue')
+        sel_row.addWidget(self.selection_label)
+        sel_row.addSpacing(4)
         for key, text, callback, detail in (
-            ('check', 'Kiểm tra dữ liệu', lambda: self.start_tasks('CHECK_ACCOUNT', selection_only=True), 'Kiểm tra email và dữ liệu SQLite trên máy'),
-            ('offer', 'Giá mô phỏng', self.check_offer, 'Lấy giá mẫu trong chế độ Mô phỏng.'),
+            ('edit', 'Sửa', self.edit_selection, 'Chỉnh sửa trạng thái, nhãn hoặc ghi chú'),
+            ('subscription', 'Mở CapCut', self.open_subscription, 'Mở trang tài khoản chính thức trong hồ sơ riêng'),
+            ('offer', 'Giá mô phỏng', self.check_offer, 'Lấy giá mẫu trong chế độ Mô phỏng'),
+            ('check', 'Kiểm tra SQLite', lambda: self.start_tasks('CHECK_ACCOUNT', selection_only=True), 'Kiểm tra email và dữ liệu SQLite'),
             ('checkout', 'Thanh toán', self.checkout, 'Xác nhận giá và giữ ngân sách trước khi mua'),
-            ('reconcile', 'Đối soát', self.reconcile, 'Ghi kết quả từ biên nhận trên nền tảng mua'),
-            ('subscription', 'Quản lý gói', self.open_subscription, 'Mở nơi quản lý theo nền tảng mua'),
+            ('reconcile', 'Đối soát', self.reconcile, 'Ghi kết quả từ biên nhận thanh toán'),
             ('verify', 'Xác minh hủy', self.verify_selection, 'Xác minh Pro, tắt gia hạn và hoàn tất'),
-            ('export', 'Xuất', self.export_menu, 'Xuất dòng đã chọn, hoàn tất, thất bại hoặc đang hiển thị'),
+            ('delete', 'Lưu trữ', self.delete_selection, 'Lưu trữ hoặc khôi phục tài khoản'),
         ):
             self.actions[key] = button(text, callback, tip=detail)
-            second.addWidget(self.actions[key])
-        second.addStretch()
-        self.check_all = QCheckBox('Chọn tất cả')
-        self.check_all.setToolTip('Chọn các dòng đang hiển thị theo bộ lọc.')
-        self.check_all.clicked.connect(self.toggle_all)
-        second.addWidget(self.check_all)
-        self.table_count = label('0 dòng', 'muted')
-        second.addWidget(self.table_count)
-        layout.addLayout(second)
+            sel_row.addWidget(self.actions[key])
+        sel_row.addStretch()
+        self.selection_bar.setLayout(sel_row)
+        self.selection_bar.hide()
+        layout.addWidget(self.selection_bar)
+
+        # Main accounts table / empty state
         self.table = AccountTable()
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.context_menu)
@@ -220,34 +251,38 @@ class MainWindow(QMainWindow):
         self.table_stack.addWidget(self.make_empty())
         self.table_stack.setCurrentIndex(1)
         layout.addWidget(self.table_stack, 1)
-        execution = row(7)
-        self.kind = choices([(None, 'Chọn tác vụ'), ('CHECK_ACCOUNT', 'Kiểm tra dữ liệu'),
-                             ('CHECK_OFFER', 'Kiểm tra hàng loạt'),
-                             ('CHECK_CHECKOUT', 'Đọc checkout Live (một tài khoản)')],
-                            'CHECK_OFFER' if not self.demo else None)
-        self.kind.currentIndexChanged.connect(self.update_execution)
-        self.kind.setToolTip('Chạy cho dòng đã chọn hoặc các dòng đang hiển thị.')
-        execution.addWidget(self.kind)
-        self.start = button('Bắt đầu', self.start_tasks, True)
+
+        # Slim execution & status footer
+        footer = row(8)
+        self.check_all = QCheckBox('Chọn tất cả')
+        self.check_all.setToolTip('Chọn các dòng đang hiển thị theo bộ lọc.')
+        self.check_all.clicked.connect(self.toggle_all)
+        footer.addWidget(self.check_all)
+        self.table_count = label('0 dòng', 'muted')
+        footer.addWidget(self.table_count)
+        footer.addSpacing(8)
         self.pause = button('Tạm dừng', self.tasks.pause)
         self.resume = button('Tiếp tục', self.tasks.resume)
         self.stop = button('Dừng', self.tasks.stop)
-        self.emergency_button = button('Dừng khẩn cấp', self.toggle_emergency)
-        self.emergency_button.setObjectName('emergency')
         self.recover_button = button('Khôi phục hàng', self.recover_tasks, tip='Tiếp tục tác vụ kiểm tra đã lưu.')
-        for control in (self.start, self.pause, self.resume, self.stop, self.emergency_button, self.recover_button):
-            execution.addWidget(control)
+        for control in (self.pause, self.resume, self.stop, self.recover_button):
+            control.hide()
+            footer.addWidget(control)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedWidth(72)
+        self.progress.setFixedWidth(96)
         self.progress.setAccessibleName('Tiến độ tác vụ')
-        execution.addWidget(self.progress)
+        self.progress.hide()
+        footer.addWidget(self.progress)
         self.execution_text = label('Sẵn sàng', 'muted')
         self.execution_text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        execution.addWidget(self.execution_text, 1)
-        layout.addLayout(execution)
+        footer.addWidget(self.execution_text, 1)
+        self.emergency_button = button('Dừng khẩn cấp', self.toggle_emergency)
+        self.emergency_button.setObjectName('emergency')
+        footer.addWidget(self.emergency_button)
+        layout.addLayout(footer)
         return pane
 
     def make_empty(self):
@@ -279,21 +314,15 @@ class MainWindow(QMainWindow):
 
     def restore_layout(self):
         header = self.table.horizontalHeader()
-        for key, method in [('geometry', self.restoreGeometry), ('columns_v5', header.restoreState),
+        for key, method in [('geometry', self.restoreGeometry), ('columns_v6', header.restoreState),
                             ('splitter', self.splitter.restoreState)]:
             value = self.preferences.value(key, QByteArray(), QByteArray)
             if value:
                 method(value)
-        if not self.preferences.contains('columns_v5'):
-            previous = self.preferences.value('columns_v4', QByteArray(), QByteArray) or self.preferences.value(
-                'columns', QByteArray(), QByteArray)
-            if previous and header.restoreState(previous):
-                header.moveSection(header.visualIndex(SESSION_COLUMN), header.visualIndex(2) + (
-                    header.visualIndex(SESSION_COLUMN) > header.visualIndex(2)))
 
     def persist_layout(self):
         self.preferences.setValue('geometry', self.saveGeometry())
-        self.preferences.setValue('columns_v5', self.table.horizontalHeader().saveState())
+        self.preferences.setValue('columns_v6', self.table.horizontalHeader().saveState())
         self.preferences.setValue('splitter', self.splitter.saveState())
         self.preferences.setValue('simulation_v3', self.demo)
         self.preferences.sync()
@@ -308,8 +337,8 @@ class MainWindow(QMainWindow):
             self.position_drawer()
 
     def position_drawer(self):
-        offset = self.centralWidget().width() - min(430, int(self.centralWidget().width() * 0.47))
-        self.drawer.setGeometry(offset - 16, 62, self.centralWidget().width() - offset, self.centralWidget().height() - 72)
+        width = min(460, max(360, int(self.centralWidget().width() * 0.42)))
+        self.drawer.setGeometry(self.centralWidget().width() - width, 66, width, self.centralWidget().height() - 80)
         self.drawer.raise_()
 
     def show_settings(self):
@@ -500,6 +529,10 @@ class MainWindow(QMainWindow):
             self.actions[key].setToolTip(enabled_tips.get(key, self.actions[key].text()) if enabled else
                                          'Đợi thao tác tệp hoàn tất.' if not ready else reasons.get(key, 'Chọn dòng phù hợp.'))
         self.actions['offer'].setVisible(self.demo)
+        self.actions['subscription'].setVisible(not self.demo)
+        self.selection_bar.setVisible(bool(selected))
+        if selected:
+            self.selection_label.setText(f'Đã chọn {len(selected):,} tài khoản')
         mapped = {'subscription_step': 'verify', 'account_session': 'subscription'}
         if not step.disabled and step.action and not switches.get(mapped.get(step.action, step.action), ready):
             reason = reasons.get(mapped.get(step.action, step.action), 'Đợi thao tác hiện tại hoàn tất.')
@@ -700,6 +733,14 @@ class MainWindow(QMainWindow):
         elif state not in {'OPENING', 'CLOSING'}:
             return self.navigate_browser(account, ACCOUNT_URL, interactive=True)
 
+    def setup_account_session(self, account):
+        def start():
+            if self.tasks.start(self.workspace, [account.id], 'SETUP_SESSION', 1, 180):
+                self.notice('Đăng nhập đúng tài khoản trong cửa sổ thiết lập. AccRe tự xác minh, lưu phiên và đọc lại trong nền.')
+            else:
+                raise WorkflowError('Đợi tác vụ đang chạy trước khi thiết lập phiên.')
+        self.run(start)
+
     def navigate_browser(self, account, url, payment_id=None, interactive=False):
         values = self.session.values()
         request = self.browser.navigate(account, url, visible=interactive or values['browser_mode'] == 'Visible',
@@ -826,31 +867,43 @@ class MainWindow(QMainWindow):
         self.start.setToolTip(start_block or ('Kiểm tra các tài khoản Live đang hoạt động.' if batch else
                                              'Chạy tác vụ cho các tài khoản đang chọn hoặc đang hiển thị.'))
         self.pause.setEnabled(state == 'RUNNING')
+        self.pause.setVisible(busy and state == 'RUNNING')
         self.pause.setToolTip('Chỉ tạm dừng khi tác vụ đang chạy.')
         self.resume.setEnabled(state == 'PAUSED')
+        self.resume.setVisible(busy and state == 'PAUSED')
         self.resume.setToolTip('Chỉ tiếp tục một đợt đã tạm dừng.')
         self.stop.setEnabled(busy and state != 'STOPPING')
+        self.stop.setVisible(busy)
         self.stop.setToolTip('Cần có đợt tác vụ đang xử lý.')
         self.kind.setEnabled(not busy)
         self.recover_button.setVisible(bool(getattr(self, 'pending', 0)) and not busy)
         self.recover_button.setEnabled(not self.summary.get('emergency') and not self.job_active)
         total = sum(counts.values())
         terminal = sum(counts.get(key, 0) for key in TERMINAL)
-        manual = sum(counts.get(key, 0) for key in ('MANUAL_REVIEW', 'UNKNOWN', 'VERIFICATION_REQUIRED'))
+        manual = sum(counts.get(key, 0) for key in ('MANUAL_REVIEW', 'UNKNOWN', 'VERIFICATION_REQUIRED', 'NEEDS_LOGIN'))
         self.progress.setValue(round(100 * terminal / total) if total else 0)
+        self.progress.setVisible(busy)
         activity = (f'{status(kind)} · ' if kind else '') + status(state)
-        short = f'{total} tổng / {counts.get("RUNNING", 0)} chạy / {counts.get("SUCCESS", 0)} xong / {counts.get("FAILED", 0)} lỗi / {manual} rà soát'
+        short = f'{counts.get("SUCCESS", 0)}/{total} xong' + (
+            f' · {counts.get("FAILED", 0)} lỗi' if counts.get('FAILED', 0) else ''
+        ) + (f' · {manual} cần kiểm tra' if manual else '')
         self.execution_text.setText(f'{status(kind)} · {short}' if total else activity)
-        self.execution_text.setToolTip(f'{activity}\n{short} / {counts.get("CANCELLED", 0)} đã dừng'
+        self.execution_text.setToolTip(f'{activity}\n{total} tổng / {counts.get("RUNNING", 0)} chạy / {counts.get("SUCCESS", 0)} xong'
+                                      f' / {counts.get("FAILED", 0)} lỗi / {manual} rà soát / {counts.get("CANCELLED", 0)} đã dừng'
                                       f' / {counts.get("PROVIDER_UNAVAILABLE", 0)} thiếu tích hợp')
+        tone = 'danger' if self.summary.get('emergency') else ('busy' if busy or self.job_active else '')
+        if self.health.property('tone') != tone:
+            self.health.setProperty('tone', tone)
+            self.health.style().unpolish(self.health)
+            self.health.style().polish(self.health)
         self.health.setText('●  Dừng khẩn cấp' if self.summary.get('emergency') else
                             '●  Đang xử lý tệp' if self.job_active else f'●  {activity}' if busy else '●  Sẵn sàng')
 
     def poll(self):
         if self.closing:
             return
-        state, _, counts, _ = self.tasks.snapshot()
-        marker = (self.scope_epoch, state, counts)
+        state, _, counts, latest = self.tasks.snapshot()
+        marker = (self.scope_epoch, state, counts, latest)
         if marker != self.last_counts:
             self.last_counts = marker
             self.refresh_data()
