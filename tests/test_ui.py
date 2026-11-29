@@ -1,12 +1,11 @@
 import json
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 from unittest.mock import patch
 
-from PySide6.QtCore import QEventLoop, QSettings, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QSettings, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QFormLayout, QLineEdit, QMenu, QMessageBox, QPushButton
@@ -29,6 +28,7 @@ from app.ui.account_table import SESSION_COLUMN
 from app.ui.common import Form
 from app.ui.subscriptions import open_subscription
 from app.ui.window import MainWindow
+from qt_fixture import QtTestCase
 
 
 def until(predicate, timeout=7):
@@ -49,10 +49,10 @@ def until(predicate, timeout=7):
     return predicate()
 
 
-class DesktopTests(unittest.TestCase):
+class DesktopTests(QtTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.qt = QApplication.instance() or QApplication([])
+        super().setUpClass()
         cls.qt.setFont(QFont('Segoe UI', 10))
 
     def setUp(self):
@@ -72,11 +72,14 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(until(lambda: self.window.read_job is None))
 
     def close(self):
-        if isValid(self.window) and self.window.isVisible():
+        if isValid(self.window):
             self.window.close()
-            self.assertTrue(until(lambda: self.window.closing and not self.window.read_job and
-                                  not self.window.job_active and not self.window.tasks.busy))
-        self.qt.processEvents()
+
+            def deleted():
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                return not isValid(self.window)
+
+            self.assertTrue(until(deleted))
 
     def modal(self, callback, fill):
         errors = []

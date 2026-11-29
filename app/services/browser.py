@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, Signal
 
 from app.core.security import normalize_email
 from app.core.state_machine import Platform, WorkflowError
-from app.services.native_browser import BrowserProcess
+from app.services.native_browser import PROFILE_IN_USE_EXIT, BrowserProcess
 from app.services.profile_lease import ProfileLease
 
 
@@ -287,10 +287,18 @@ class Browser(QObject):
         executable = self._executable(preferred) if preferred in {'msedge', 'chrome'} else self._executable()
         owned = BrowserProcess(executable, self.profile_root / key, url)
         self.native[identifier] = owned
+        retry_delays = iter((0.35, 0.75))
         while not owned.windows():
-            if owned.poll() is not None:
-                raise WorkflowError('Cửa sổ hồ sơ không mở được. Đóng phiên cũ nếu đang chạy bên ngoài AccRe.')
-            await asyncio.sleep(0.15)
+            code = owned.poll()
+            if code is None:
+                await asyncio.sleep(0.15)
+                continue
+            delay = next(retry_delays, None)
+            if code != PROFILE_IN_USE_EXIT or delay is None or owned.active():
+                raise WorkflowError(f'Cửa sổ hồ sơ không mở được (mã {code}). Đóng phiên cũ nếu đang chạy bên ngoài AccRe.')
+            # The job is empty and AccRe still owns the lease during the retry.
+            await asyncio.sleep(delay)
+            owned.relaunch(url)
         self._monitor(self._watch_native(identifier, owned))
 
     def _monitor(self, operation):

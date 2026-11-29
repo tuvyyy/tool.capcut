@@ -19,10 +19,10 @@ class BackgroundSignals(QObject):
 
 
 class BackgroundCall(QRunnable):
-    def __init__(self, callback):
+    def __init__(self, callback, signals):
         super().__init__()
         self.callback = callback
-        self.signals = BackgroundSignals()
+        self.signals = signals
 
     def run(self):
         try:
@@ -92,6 +92,7 @@ class TaskManager(QObject):
         self.latest = {}
         self.kind = ''
         self.inspector = inspector
+        self._thread = None
 
     @property
     def busy(self):
@@ -121,12 +122,16 @@ class TaskManager(QObject):
             self.latest.clear()
             self.controls.clear()
             self.stopped.clear()
-            thread = Thread(target=self._coordinate,
-                            args=(workspace, list(dict.fromkeys(identifiers)), kind, workers, timeout, recover),
-                            name='AccRe task queue')
-            thread.start()
+            self._thread = Thread(target=self._coordinate,
+                                  args=(workspace, list(dict.fromkeys(identifiers)), kind, workers, timeout, recover),
+                                  name='AccRe task queue')
+            self._thread.start()
         self.changed.emit()
         return True
+
+    def join(self):
+        if self._thread is not None:
+            self._thread.join()
 
     def _coordinate(self, workspace, identifiers, kind, workers, timeout, recover):
         store = TaskStore(workspace)

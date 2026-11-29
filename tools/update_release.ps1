@@ -1,17 +1,33 @@
+param([string]$InstallRoot)
+
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$releaseDirectory = Join-Path $workspaceRoot 'dist'
+$targetRoot = if ($InstallRoot) { (Resolve-Path -LiteralPath $InstallRoot).Path } else { $workspaceRoot }
+$releaseDirectory = Join-Path $targetRoot 'dist'
 $releasePath = Join-Path $releaseDirectory 'AccRe-CapCut-Manager-V4.3.exe'
 $stagingDirectory = Join-Path $workspaceRoot 'build\release-staging'
 $stagingPath = Join-Path $stagingDirectory 'AccRe-CapCut-Manager-V4.3.exe'
-$backupDirectory = Join-Path $workspaceRoot 'data\release-backups'
+$backupDirectory = Join-Path $targetRoot 'data\release-backups'
 $pythonPath = Join-Path $workspaceRoot '.venv\Scripts\python.exe'
+
+function Get-InstalledReleaseHash {
+    if (Test-Path -LiteralPath $releasePath -PathType Leaf) {
+        (Get-FileHash -LiteralPath $releasePath).Hash
+    }
+}
+
+$originalHash = Get-InstalledReleaseHash
+
+function Assert-InstalledReleaseMatches {
+    if ((Get-InstalledReleaseHash) -ne $originalHash) {
+        throw 'The installed EXE was changed by another release. This candidate was not installed.'
+    }
+}
 
 function Get-WorkspaceAccReProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name LIKE 'AccRe-CapCut-Manager%.exe'" |
         Where-Object {
-            $_.ExecutablePath -and
-            [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq $releaseDirectory
+            $_.ExecutablePath -eq $releasePath
         })
 }
 
@@ -72,6 +88,7 @@ try {
     }
 
     Test-Release $stagingPath
+    Assert-InstalledReleaseMatches
     Close-WorkspaceAccRe
     $backupPath = $null
     if (Test-Path -LiteralPath $releasePath) {
@@ -86,17 +103,20 @@ try {
         Write-Host "Rollback backup $backupPath"
     }
 
+    $replacementStarted = $false
     try {
         if (@(Get-WorkspaceAccReProcesses).Count -gt 0) {
             throw 'AccRe was restarted before replacement.'
         }
+        Assert-InstalledReleaseMatches
+        $replacementStarted = $true
         Copy-Item -LiteralPath $stagingPath -Destination $releasePath -Force
         if ((Get-FileHash -LiteralPath $stagingPath).Hash -ne (Get-FileHash -LiteralPath $releasePath).Hash) {
             throw 'Installed EXE verification failed.'
         }
         Test-Release $releasePath
     } catch {
-        if ($backupPath) {
+        if ($replacementStarted -and $backupPath) {
             Close-WorkspaceAccRe
             Copy-Item -LiteralPath $backupPath -Destination $releasePath -Force
             Write-Host "Restored previous EXE from $backupPath"

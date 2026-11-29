@@ -1,4 +1,3 @@
-import unittest
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -15,9 +14,10 @@ from app.providers.base_provider import Offer, OfferOrigin, PaymentResult
 from app.providers.mock_provider import MockOfferProvider
 from app.services.browser import Browser
 from app.services.workspace import Workspace
+from qt_fixture import QtTestCase
 
 
-class V4EngineTests(unittest.TestCase):
+class V4EngineTests(QtTestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

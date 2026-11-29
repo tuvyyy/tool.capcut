@@ -1,6 +1,5 @@
 """Focused tests for Authentication Engine, CredentialVault, auto-handoff, and stale price separation."""
 
-import unittest
 from csv import DictReader
 from pathlib import Path
 from subprocess import run
@@ -8,6 +7,8 @@ from sys import executable
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import MagicMock, patch
+
+from playwright.sync_api import sync_playwright
 
 from app.core.state_machine import Platform
 from app.core.task_manager import CancellationToken, TaskManager
@@ -20,10 +21,11 @@ from app.services.credential_vault import CredentialVault, MemoryCredentialVault
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 from app.ui.account_table import build_rows
+from qt_fixture import QtTestCase
 from test_engine_v2 import wait_for
 
 
-class AuthEngineTests(unittest.TestCase):
+class AuthEngineTests(QtTestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -123,6 +125,31 @@ class AuthEngineTests(unittest.TestCase):
                 self.assertEqual(outcome.reason, reason)
                 page.locator.assert_not_called()
 
+    def test_email_auth_selects_visible_controls_and_the_login_actions(self):
+        url = 'http://127.0.0.1:12345/login'
+        account_url = 'http://127.0.0.1:12345/account'
+        html = '''<main>
+        <button class="lv-btn-primary" onclick="document.body.dataset.wrong='yes'">Create account</button>
+        <input type="email" hidden><input type="password" hidden>
+        <section id="email"><input type="email" required>
+          <button class="lv-btn-primary" onclick="email.hidden=true;login.hidden=false">Continue</button>
+        </section>
+        <section id="login" hidden><input type="password" required>
+          <button class="lv-btn-primary" onclick="document.cookie='fixture_login=yes';login.hidden=true">Sign in</button>
+        </section>
+        </main>'''
+        with patch('app.services.auth_engine.CAPCUT_LOGIN_URL', url), sync_playwright() as playwright:
+            with playwright.chromium.launch(headless=True) as browser:
+                page = browser.new_page()
+                page.route(url, lambda route: route.fulfill(body=html, content_type='text/html'))
+                page.route(account_url, lambda route: route.fulfill(content_type='text/html', body=(
+                    '<div class="user-avatar">Signed in</div>' if 'fixture_login=yes' in (route.request.header_value('cookie') or '')
+                    else '<button>Sign in</button>')))
+                outcome = authenticate_email_password(page, 'fixture@example.org', 'fixture-password', 5_000,
+                                                      session_url=account_url)
+                self.assertEqual((outcome.outcome, outcome.reason), ('AUTHENTICATED', 'OK'))
+                self.assertEqual(page.url, account_url)
+
     def test_signed_out_profile_without_vault_credential_has_explicit_outcome(self):
         self.workspace.add_accounts([('missing@example.org', '')])
         account = self.workspace.accounts(False)[0]
@@ -138,6 +165,14 @@ class AuthEngineTests(unittest.TestCase):
         login.assert_not_called()
         self.assertEqual(manager.snapshot()[2], {'NEEDS_LOGIN': 1})
         self.assertTrue(TaskStore(self.workspace).history(account.id)[0].detail.startswith('NO_AUTH_SOURCE · '))
+
+    def test_inspection_preserves_identity_when_display_name_contains_a_long_numeric_handle(self):
+        reading = AccountInspection('fixture@example.org', 'FREE', 'Free', 'ABSENT', Platform.WEB,
+                                    'CapCut fixture', observed_identity='fixture@example.org',
+                                    observed_name='user12345678901234', account_uid='fixture_uid')
+        saved = reading.checked('fixture@example.org', expected_uid='fixture_uid')
+        self.assertEqual((saved.observed_name, saved.identity_level, saved.account_uid),
+                         ('user[đã ẩn]', 'EXACT', 'fixture_uid'))
 
     def test_failed_inspection_handoff_does_not_repeat_login(self):
         self.workspace.add_accounts([('handoff@example.org', '')])

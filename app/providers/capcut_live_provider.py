@@ -328,8 +328,8 @@ class CapCutLiveProvider:
             except PlaywrightTimeout as error:
                 token.failure_stage = token.stage
                 raise TimeoutError('Hết thời gian đọc dữ liệu tài khoản CapCut.') from error
-            except TimeoutError:
-                token.failure_stage = token.stage
+            except (TimeoutError, WorkflowError, VerificationRequired):
+                token.failure_stage = token.failure_stage or token.stage
                 raise
             finally:
                 close_started = monotonic()

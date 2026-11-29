@@ -10,7 +10,7 @@ from app.core.offer_check import offer_payment_block
 from app.core.quote import FOREIGN_QUOTE, VND
 from app.core.security import redact
 from app.core.state_machine import OfferState, State, WorkflowError
-from app.core.task_manager import BackgroundCall, TaskManager
+from app.core.task_manager import BackgroundCall, BackgroundSignals, TaskManager
 from app.database.storage import backup, connection, integrity, restore
 from app.providers.base_provider import PaymentResult
 from app.providers.capcut_live_provider import CapCutLiveProvider
@@ -55,6 +55,12 @@ class MainWindow(QMainWindow):
         self.tasks = TaskManager(provider)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
+        self.read_signals = BackgroundSignals(self)
+        self.read_signals.done.connect(self.present_data, Qt.ConnectionType.QueuedConnection)
+        self.read_signals.failed.connect(self.read_failed, Qt.ConnectionType.QueuedConnection)
+        self.job_signals = BackgroundSignals(self)
+        self.job_signals.done.connect(self.job_done, Qt.ConnectionType.QueuedConnection)
+        self.job_signals.failed.connect(self.job_failed, Qt.ConnectionType.QueuedConnection)
         self.job = self.read_job = None
         self.reload_pending = self.rendering = self.closing = self.browser_stopped = False
         self.restoring = False
@@ -421,9 +427,7 @@ class MainWindow(QMainWindow):
                                     inspections)
             return epoch, statistics, model_rows, TaskStore(workspace).pending_count(), workspace.settings().expiry_days
 
-        self.read_job = BackgroundCall(fetch)
-        self.read_job.signals.done.connect(self.present_data, Qt.ConnectionType.QueuedConnection)
-        self.read_job.signals.failed.connect(self.read_failed, Qt.ConnectionType.QueuedConnection)
+        self.read_job = BackgroundCall(fetch, self.read_signals)
         self.pool.start(self.read_job)
 
     def present_data(self, result):
@@ -645,9 +649,7 @@ class MainWindow(QMainWindow):
             self.notice('Đợi thao tác tệp hiện tại hoàn tất.', True)
             return
         self.job_callbacks = success, failure
-        self.job = BackgroundCall(action)
-        self.job.signals.done.connect(self.job_done, Qt.ConnectionType.QueuedConnection)
-        self.job.signals.failed.connect(self.job_failed, Qt.ConnectionType.QueuedConnection)
+        self.job = BackgroundCall(action, self.job_signals)
         self.update_controls()
         self.pool.start(self.job)
 
@@ -1133,4 +1135,9 @@ class MainWindow(QMainWindow):
             self.health.setText('●  Đang đóng phiên…')
             event.ignore()
         else:
+            # Completion signals can arrive while the emitting thread is still returning.
+            self.tasks.join()
+            if self.browser.thread is not None:
+                self.browser.thread.join()
+            self.pool.waitForDone()
             super().closeEvent(event)

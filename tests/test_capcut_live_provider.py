@@ -1,5 +1,4 @@
 import csv
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -21,11 +20,12 @@ from app.services.account_files import HEADERS as EXPORT_HEADERS, write_accounts
 from app.services.browser import Browser
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
+from qt_fixture import QtTestCase
 from app.ui.account_table import build_rows
 from test_engine_v2 import wait_for
 
 
-class CapCutLiveProviderTests(unittest.TestCase):
+class CapCutLiveProviderTests(QtTestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

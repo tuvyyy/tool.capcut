@@ -1,4 +1,3 @@
-import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -12,6 +11,7 @@ from app.core.task_manager import TaskManager
 from app.database import Database
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
+from qt_fixture import QtTestCase
 
 
 def wait_for(predicate, timeout=8):
@@ -23,7 +23,7 @@ def wait_for(predicate, timeout=8):
     return predicate()
 
 
-class EngineTests(unittest.TestCase):
+class EngineTests(QtTestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

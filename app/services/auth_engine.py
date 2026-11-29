@@ -35,6 +35,10 @@ from tools.background_account_checker import (
 
 CAPCUT_LOGIN_URL = 'https://www.capcut.com/login'
 AUTH_METHODS = ('AUTO', 'EMAIL_PASSWORD', 'OWNER_INTERACTIVE')
+EMAIL_CONTROL = 'input[name="username"]:visible, input[type="email"]:visible'
+PASSWORD_CONTROL = 'input[type="password"]:visible'
+EMAIL_CONTINUE = re.compile(r'^(continue|next|tiếp tục)$', re.IGNORECASE)
+PASSWORD_SUBMIT = re.compile(r'^(sign in|log in|login|continue|đăng nhập|tiếp tục)$', re.IGNORECASE)
 
 LOGIN_CHALLENGE_PROBE = """() => {
     const visible = el => {
@@ -58,10 +62,11 @@ LOGIN_CHALLENGE_PROBE = """() => {
         || /verification code|enter the code|mã xác minh|verify your email/i.test(lower)
     );
     const hasMfa = /two.factor authentication|two.step verification|multi.factor authentication|xác thực hai bước|xác thực nhiều bước/i.test(lower);
-    const hasInvalidCreds = /incorrect password|wrong password|invalid email or password|account or password.*incorrect|sai mật khẩu|mật khẩu không đúng|account does not exist/i.test(lower);
+    const hasInvalidCreds = /incorrect password|wrong password|invalid (email|account) or password|incorrect (email|account) or password|invalid login credentials|account or password.*incorrect|sai mật khẩu|mật khẩu không đúng|account does not exist/i.test(lower);
     const hasSecurityBlock = /unusual activity|too many attempts|temporarily locked|protect security|quá nhiều lần thử/i.test(lower);
     return {
         url: location.href,
+        ready: document.readyState === 'complete',
         has_avatar: hasAvatar,
         has_captcha: hasCaptcha,
         has_password_input: hasPasswordInput,
@@ -141,7 +146,19 @@ def _login_challenge(probe):
     return None
 
 
-def authenticate_email_password(page, email, password, timeout_ms, checkpoint=None):
+def _submit_login_step(page, control, label, budget):
+    button = page.get_by_role('button', name=label).and_(page.locator('button.lv-btn-primary, button[type="submit"]'))
+    count = button.count()
+    if count == 1:
+        button.click(timeout=budget(4_000))
+        return True
+    if count == 0 and control.evaluate('element => Boolean(element.form)', timeout=budget(2_000)):
+        control.press('Enter', timeout=budget(4_000))
+        return True
+    return False
+
+
+def authenticate_email_password(page, email, password, timeout_ms, checkpoint=None, *, session_url=DEFAULT_CAPCUT_URL):
     """Stage 2A: Automated headless email+password login using owner-supplied vault credentials.
 
     Stops immediately on CAPTCHA, OTP/MFA, invalid credentials, or access denial.
@@ -197,16 +214,13 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
 
     # Enter email
     try:
-        email_input = page.locator('input[name="username"], input[type="email"]').first
+        email_input = page.locator(EMAIL_CONTROL).first
         email_input.wait_for(state='visible', timeout=budget(8_000))
         if origin(page.url) != allowed_origin:
             return unexpected_origin
         email_input.fill(email, timeout=budget(4_000))
-        continue_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
-        if continue_btn.count() > 0 and continue_btn.is_visible():
-            continue_btn.click(timeout=budget(4_000))
-        else:
-            email_input.press('Enter', timeout=budget(4_000))
+        if not _submit_login_step(page, email_input, EMAIL_CONTINUE, budget):
+            return AuthAttemptResult('ERROR', 'AUTH_CONTROL_NOT_CONFIRMED', 'Chưa xác nhận được nút tiếp tục của biểu mẫu email.')
     except (PlaywrightTimeout, PlaywrightError):
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thấy biểu mẫu nhập email đăng nhập của CapCut.')
 
@@ -240,18 +254,16 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
     try:
         if origin(page.url) != allowed_origin:
             return unexpected_origin
-        pwd_input = page.locator('input[type="password"]').first
+        pwd_input = page.locator(PASSWORD_CONTROL).first
         pwd_input.fill(password, timeout=budget(4_000))
-        submit_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
-        if submit_btn.count() > 0 and submit_btn.is_visible():
-            submit_btn.click(timeout=budget(4_000))
-        else:
-            pwd_input.press('Enter', timeout=budget(4_000))
+        if not _submit_login_step(page, pwd_input, PASSWORD_SUBMIT, budget):
+            return AuthAttemptResult('ERROR', 'AUTH_CONTROL_NOT_CONFIRMED', 'Chưa xác nhận được nút đăng nhập của biểu mẫu mật khẩu.')
     except (PlaywrightTimeout, PlaywrightError):
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
 
     # Wait for workspace or challenge
     finish_deadline = min(overall_deadline, monotonic() + 18)
+    form_closed_at = None
     while monotonic() < finish_deadline:
         budget(300)
         if origin(page.url) != allowed_origin:
@@ -267,6 +279,25 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
             return AuthAttemptResult('AUTHENTICATED', 'OK')
         if probe.get('has_invalid_creds'):
             return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
+        if (probe.get('ready') and not probe.get('has_email_input') and not probe.get('has_password_input')
+                and origin(session_url) == allowed_origin):
+            form_closed_at = form_closed_at or monotonic()
+            if monotonic() - form_closed_at >= 1:
+                # The login modal can close on a public landing page without an account avatar.
+                session = detect_session(page, session_url, budget(10_000), checkpoint)
+                if session.state == 'VALID':
+                    return AuthAttemptResult('AUTHENTICATED', 'OK')
+                if session.state == 'VERIFICATION_REQUIRED':
+                    reason = session.detail
+                    kind = 'MFA_REQUIRED' if reason in {'OTP_REQUIRED', 'MFA'} else 'VERIFICATION_REQUIRED'
+                    return AuthAttemptResult(kind, reason)
+                if session.state == 'ACCESS_RESTRICTED':
+                    return AuthAttemptResult(session.state, session.detail)
+                if session.state == 'TIMEOUT':
+                    return AuthAttemptResult('TIMEOUT', 'TIMEOUT', session.detail)
+                break
+        else:
+            form_closed_at = None
         page.wait_for_timeout(budget(300))
 
     return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Chưa xác nhận được trạng thái đăng nhập thành công.')
@@ -433,6 +464,7 @@ class AuthenticationEngine:
                     page, account.email, password,
                     max(1, int(token.remaining() * 1000)),
                     checkpoint=token.checkpoint,
+                    session_url=self.url,
                 )
             finally:
                 # Stage 3: Persist session cleanly even on challenge so profile is never left locked
@@ -458,6 +490,9 @@ class AuthenticationEngine:
             raise VerificationRequired(reason)
         if outcome.outcome == 'TIMEOUT':
             raise TimeoutError(outcome.detail or 'Hết thời gian đăng nhập CapCut.')
+        if outcome.outcome == 'ERROR':
+            token.report('AUTH_COMPLETED', outcome=outcome.reason, session_state='TECHNICAL_ERROR')
+            raise WorkflowError(f'{outcome.reason} · {outcome.detail}')
         reason = outcome.reason if outcome.reason in VerificationRequired.MESSAGES else 'NEEDS_LOGIN'
         state_out = 'INVALID_CREDENTIALS' if reason == 'INVALID_CREDENTIALS' else 'NOT_AUTHENTICATED'
         token.report('AUTH_COMPLETED', outcome=reason, session_state=state_out)

@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 
 from app.core.state_machine import WorkflowError
 from app.services.browser import Browser
+from qt_fixture import QtTestCase
 
 
 class LocalPage(BaseHTTPRequestHandler):
@@ -35,7 +36,7 @@ class LocalPage(BaseHTTPRequestHandler):
         pass
 
 
-class BrowserTests(unittest.TestCase):
+class BrowserTests(QtTestCase):
     def wait(self, predicate, timeout=15):
         limit = monotonic() + timeout
         while monotonic() < limit:

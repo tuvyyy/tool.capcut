@@ -1,5 +1,4 @@
 import json
-import unittest
 from collections import Counter
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +15,7 @@ from app.providers.inspection_provider import AccountInspection, RetryableInspec
 from app.services.browser import Browser
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
+from qt_fixture import QtTestCase
 from test_engine_v2 import wait_for
 
 
@@ -72,7 +72,7 @@ class LoopbackInspector:
                 raise TimeoutError from error
 
 
-class InspectionBatchTests(unittest.TestCase):
+class InspectionBatchTests(QtTestCase):
     def test_one_session_then_parallel_batch_with_reused_profiles(self):
         try:
             executable = str(Browser._executable())

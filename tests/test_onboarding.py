@@ -17,10 +17,11 @@ from app.services.profile_lease import ProfileLease
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 from tools.background_account_checker import read_capcut_account_ui, empty_steps
+from qt_fixture import QtTestCase
 from test_engine_v2 import wait_for
 
 
-class OnboardingTests(unittest.TestCase):
+class OnboardingTests(QtTestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

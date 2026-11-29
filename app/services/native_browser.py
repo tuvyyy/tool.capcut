@@ -10,6 +10,10 @@ import win32process
 from app.services.profile_lease import ProfileLease
 
 
+# Chromium reports this when the native profile lock is still held.
+PROFILE_IN_USE_EXIT = 21
+
+
 class BrowserProcess:
     """Own a regular Windows browser and its child processes for one AccRe profile."""
 
@@ -49,6 +53,11 @@ class BrowserProcess:
     def open_page(self, url):
         handle, _ = self._launch(url)
         handle.Close()
+
+    def relaunch(self, url):
+        handle, pid = self._launch(url)
+        self.handle.Close()
+        self.handle, self.pid = handle, pid
 
     def poll(self):
         if win32event.WaitForSingleObject(self.handle, 0) == win32event.WAIT_OBJECT_0:

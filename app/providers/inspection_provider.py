@@ -4,7 +4,7 @@ import re
 from typing import Protocol
 
 from app.core.quote import PERIODS, VND, currency_code
-from app.core.security import normalize_email, required_evidence, safe_text
+from app.core.security import normalize_email, redact, required_evidence, safe_text
 from app.core.state_machine import Platform, WorkflowError
 from tools.background_account_checker import evaluate_identity
 
@@ -165,7 +165,7 @@ class AccountInspection:
             self,
             email=email,
             observed_identity=observed_identity,
-            observed_name=safe_text(self.observed_name, 120),
+            observed_name=safe_text(redact(self.observed_name), 120),
             account_uid=account_uid,
             terms=safe_text(self.terms, 300),
             checkout_reason=safe_text(self.checkout_reason, 120),
