@@ -101,8 +101,8 @@ class Statistics(QWidget):
         card = QFrame()
         card.setObjectName('kpiCard')
         box = QVBoxLayout(card)
-        box.setContentsMargins(14, 10, 14, 10)
-        box.setSpacing(3)
+        box.setContentsMargins(14, 8, 14, 8)
+        box.setSpacing(2)
         box.addWidget(label(title, 'cardTitle'))
         return card, box
 

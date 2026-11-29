@@ -5,6 +5,7 @@ import sys
 import traceback
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, QLockFile, QTimer
 from PySide6.QtGui import QFont
@@ -74,6 +75,18 @@ def run(data_root, smoke=False, browser_smoke=False):
         window.browser.navigate(account, 'data:text/html,<title>AccRe local smoke</title>', visible=False, timeout=20)
         QTimer.singleShot(25000, window.close)
     elif smoke:
+        from app.services.credential_vault import CredentialVault
+        vault = CredentialVault(prefix='AccRe:CapCutSmoke:')
+        if vault.available():
+            smoke_profile = f'profile-{uuid4().hex}'
+            try:
+                vault.store_password(smoke_profile, 'smoke@example.org', 'smoke-check-val')
+                if not vault.has_credential(smoke_profile, expected_email='smoke@example.org'):
+                    smoke_result[0] = 1
+                elif vault.load_password(smoke_profile, expected_email='smoke@example.org') != 'smoke-check-val':
+                    smoke_result[0] = 1
+            finally:
+                vault.delete_credential(smoke_profile)
         QTimer.singleShot(400, window.close)
     try:
         return qt.exec() or smoke_result[0]

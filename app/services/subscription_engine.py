@@ -80,7 +80,7 @@ class SubscriptionEngine:
         if (inspection.identity_level == 'EXACT' and account.capcut_uid and inspection.account_uid == account.capcut_uid
                 and inspection.purchase_platform == snapshot.platform and snapshot.platform == account.platform
                 and snapshot.plan == account.plan and self._matches_paid_subscription(session, account, snapshot.subscription_id)):
-            self._apply_platform_status(session, account, snapshot)
+            self._apply_platform_status(session, account, snapshot, incomplete_read=True)
 
     @staticmethod
     def _matches_paid_subscription(session, account, subscription_id):
@@ -89,7 +89,7 @@ class SubscriptionEngine:
         ).order_by(ReceiptRecord.id.desc()).limit(1))
         return linked is None or linked == subscription_id
 
-    def _apply_platform_status(self, session, account, snapshot):
+    def _apply_platform_status(self, session, account, snapshot, *, incomplete_read=False):
         can_verify_pro = (account.state in {State.PAID, State.PRO_NOT_VERIFIED}
                           or (account.state == State.PENDING and account.offer_state == OfferState.ALREADY_PRO))
         if (can_verify_pro and snapshot.plan == 'CapCut Pro' and snapshot.status == SubscriptionStatus.ACTIVE
@@ -101,7 +101,8 @@ class SubscriptionEngine:
         elif snapshot.cancellation == CancellationStatus.REQUESTED and account.state in {
                 State.PRO_VERIFIED, State.CANCEL_UNKNOWN, State.CANCEL_FAILED}:
             self.workspace._apply_subscription(session, account, State.CANCEL_PENDING, snapshot.evidence)
-        elif snapshot.cancellation == CancellationStatus.UNKNOWN and account.state == State.CANCEL_PENDING:
+        elif (snapshot.cancellation == CancellationStatus.UNKNOWN and account.state == State.CANCEL_PENDING
+              and (not incomplete_read or snapshot.renewal_status == RenewalStatus.ON)):
             self.workspace._apply_subscription(session, account, State.CANCEL_UNKNOWN, snapshot.evidence)
         elif snapshot.cancellation == CancellationStatus.FAILED and account.state == State.CANCEL_PENDING:
             self.workspace._apply_subscription(session, account, State.CANCEL_FAILED, snapshot.evidence)

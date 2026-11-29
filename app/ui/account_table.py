@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from PySide6.QtCore import QModelIndex, QRectF, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import QModelIndex, QRectF, QSortFilterProxyModel, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
@@ -14,10 +14,25 @@ from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state
 HEADERS = ('✓', 'STT', 'Email', 'Tài khoản', 'Ưu đãi', 'Giá mua', 'Gia hạn', 'Gói',
            'Thanh toán', 'Tự gia hạn', 'Hết hạn', 'Tác vụ', 'Kiểm tra lúc', 'Thao tác', 'Phiên Live',
            'Tên gói', 'Tiền tệ', 'Chu kỳ', 'Nguồn dữ liệu', 'Xác minh danh tính')
-WIDTHS = (36, 44, 174, 96, 114, 84, 84, 88, 110, 102, 98, 118, 104, 74, 134, 100, 70, 96, 130, 138)
+WIDTHS = (40, 44, 224, 96, 120, 88, 86, 84, 110, 102, 98, 144, 104, 86, 146, 100, 70, 96, 130, 138)
 DEFAULT_HIDDEN_COLUMNS = frozenset({1, 3, 8, 9, 10, 12, 15, 16, 17, 18, 19})
 SESSION_COLUMN = 14
-PILL_COLUMNS = frozenset({4, 7, 11, SESSION_COLUMN, 19})
+TASK_COLUMN = 11
+ACTION_COLUMN = 13
+PILL_COLUMNS = frozenset({4, 7, TASK_COLUMN, SESSION_COLUMN, 19})
+LIVE_STAGE_LABELS = {
+    'QUEUED': 'Chờ lượt…',
+    'PROFILE_RESOLVED': 'Mở hồ sơ…',
+    'AUTH_STARTED': 'Đang đăng nhập…',
+    'AUTH_COMPLETED': 'Xác thực xong…',
+    'BROWSER_STARTED': 'Khởi chạy nền…',
+    'PAGE_LOADED': 'Đang tải trang…',
+    'SESSION_CHECKED': 'Kiểm tra phiên…',
+    'IDENTITY_CHECKED': 'Xác minh email…',
+    'MEMBERSHIP_READ': 'Đọc gói & giá…',
+    'BROWSER_CLOSED': 'Lưu phiên…',
+    'DATA_SAVED': 'Đang lưu…',
+}
 SESSION_LABELS = {'UNCHECKED': 'Chưa đối chiếu', 'MATCHED': 'Đã đối chiếu', 'SIGNED_OUT': 'Chưa đăng nhập',
                   'WRONG_ACCOUNT': 'Sai tài khoản', 'EXPIRED': 'Phiên hết hiệu lực'}
 FAILURES = {State.PAYMENT_FAILED, State.PRO_NOT_VERIFIED, State.CANCEL_FAILED,
@@ -64,7 +79,9 @@ def build_rows(accounts, payments, tasks, inspections=None):
         checked = max(filter(None, (account.checked_at, account.offer_checked_at, account.renewal_checked_at)), default=None)
         task_text = task_status(*task[:2]) if task else '—'
         if task and task[0] == 'RUNNING' and len(task) > 2 and task[2]:
-            task_text = task[2]
+            task_text = LIVE_STAGE_LABELS.get(task[2], 'Đang xử lý…')
+        elif task and task[0] == 'QUEUED':
+            task_text = 'Chờ lượt…'
         subscription = subscription_label(account)
         price, renewal, currency = account.offer_price, account.renewal_price, account.offer_currency
         expires = account.expires_on
@@ -78,7 +95,9 @@ def build_rows(accounts, payments, tasks, inspections=None):
             price = renewal = checked = expires = None
             if result:
                 check = ('Có ưu đãi' if result.promotion == 'FOUND' else
-                         'Không có ưu đãi' if result.promotion == 'ABSENT' else 'UNKNOWN')
+                         'Không có ưu đãi' if result.promotion == 'ABSENT' else
+                         'Đã có Pro' if result.membership in {'PRO', 'ULTRA', 'TEAMS'} else
+                         'Chưa thấy ưu đãi')
                 subscription = {'FREE': 'Miễn phí', 'PRO': 'Pro', 'STANDARD': 'Standard',
                                 'TEAMS': 'Teams', 'ULTRA': 'Ultra'}.get(result.membership, 'UNKNOWN')
                 _, price, renewal = inspection_amounts(result)
@@ -128,11 +147,48 @@ class AccountModel(RowsModel):
         self.colors = {}
         self.by_identifier = {}
         self.sessions = {}
+        self.live_tasks = {}
+        self.spinner_angle = 0
+        self.hovered_row = -1
 
     def replace(self, rows):
         self.by_identifier = {line.account.id: index for index, line in enumerate(rows)}
         self.checks.intersection_update(self.by_identifier)
         super().replace(rows)
+
+    def set_live_tasks(self, mapping):
+        normalized = {k: tuple(v) for k, v in (mapping or {}).items()}
+        if normalized == self.live_tasks:
+            return any(v[0] == 'RUNNING' for v in self.live_tasks.values())
+        changed_ids = set(self.live_tasks) | set(normalized)
+        self.live_tasks = normalized
+        for identifier in changed_ids:
+            row_idx = self.by_identifier.get(identifier)
+            if row_idx is not None:
+                self.dataChanged.emit(
+                    self.index(row_idx, 0),
+                    self.index(row_idx, len(HEADERS) - 1),
+                    [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.BackgroundRole],
+                )
+        return any(v[0] == 'RUNNING' for v in self.live_tasks.values())
+
+    def row_live_state(self, source_row):
+        if 0 <= source_row < len(self.rows):
+            live = self.live_tasks.get(self.rows[source_row].account.id)
+            if live and live[0] in {'RUNNING', 'QUEUED'}:
+                return live[0]
+        return ''
+
+    def live_task_text(self, item):
+        live = self.live_tasks.get(item.account.id)
+        if live:
+            state = live[0]
+            stage = live[2] if len(live) > 2 else ''
+            if state == 'RUNNING':
+                return LIVE_STAGE_LABELS.get(stage, 'Đang xử lý…')
+            if state == 'QUEUED':
+                return 'Chờ lượt…'
+        return item.text[TASK_COLUMN]
 
     def flags(self, index):
         flags = super().flags(index)
@@ -191,14 +247,19 @@ class AccountModel(RowsModel):
         column = index.column()
         if column == SESSION_COLUMN and role in {Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole}:
             return self.session_text(item, role == Qt.ItemDataRole.ToolTipRole)
+        if column == TASK_COLUMN and role == Qt.ItemDataRole.DisplayRole:
+            return self.live_task_text(item)
         if role == Qt.ItemDataRole.DisplayRole:
             return item.text[column]
         if role == Qt.ItemDataRole.CheckStateRole and column == 0:
             return Qt.CheckState.Checked if item.account.id in self.checks else Qt.CheckState.Unchecked
         if role == Qt.ItemDataRole.TextAlignmentRole and column in (1, 5, 6):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        if role == Qt.ItemDataRole.BackgroundRole and item.attention and not item.account.archived and self.colors:
-            return QColor(self.colors['mark'])
+        if role == Qt.ItemDataRole.BackgroundRole and self.colors:
+            if self.row_live_state(index.row()) == 'RUNNING':
+                return QColor(self.colors.get('running_bg', self.colors['selected']))
+            if item.attention and not item.account.archived:
+                return QColor(self.colors['mark'])
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             if column == 13:
                 return QColor(self.colors['accent'])
@@ -229,8 +290,15 @@ class AccountModel(RowsModel):
             if column == 2:
                 tag = f'\nNhãn · {item.account.tags}' if item.account.tags else ''
                 return item.account.email + tag
-            if column == 11 and item.task:
-                return f'{status(item.task[1])} · {task_status(*item.task[:2])}'
+            if column == TASK_COLUMN:
+                live = self.live_tasks.get(item.account.id)
+                if live and live[0] == 'RUNNING':
+                    stage = live[2] if len(live) > 2 else ''
+                    return f'{status(live[1])} · {LIVE_STAGE_LABELS.get(stage, "Đang xử lý…")}'
+                if live and live[0] == 'QUEUED':
+                    return f'{status(live[1])} · Đang chờ đến lượt xử lý'
+                if item.task:
+                    return f'{status(item.task[1])} · {task_status(*item.task[:2])}'
             if column == 4 and not item.account.demo:
                 return (f'{item.text[column]} · {time_text(item.inspection.checked_at, True)}\n'
                         f'{getattr(item.inspection, "latest_attempt_detail", "")}' if item.inspection else
@@ -353,6 +421,8 @@ def _pill_tone(column, text):
     if column == 4:  # Ưu đãi
         if t == 'Có ưu đãi':
             return 'success'
+        if t == 'Đã có Pro':
+            return 'pro'
         if t.startswith('Dữ liệu cũ') or t == 'Hết hạn':
             return 'warn'
         if t == 'Kiểm tra lỗi':
@@ -366,11 +436,13 @@ def _pill_tone(column, text):
         if 'Hết hạn' in t:
             return 'danger'
         return 'neutral'
-    if column == 11:  # Tác vụ
+    if column == TASK_COLUMN:  # Tác vụ
         if any(k in t for k in ('Đã đọc', 'Đã kiểm tra', 'Thành công')):
             return 'success'
-        if any(k in t for k in ('Đang ', 'hàng đợi', 'chuẩn bị')):
+        if any(k in t for k in ('Đang ', 'Mở hồ sơ', 'Khởi chạy', 'Kiểm tra phiên', 'Xác minh email', 'Đọc gói', 'Lưu phiên', 'Xác thực xong', 'hàng đợi', 'chuẩn bị')):
             return 'info'
+        if t.startswith('Chờ lượt'):
+            return 'queued'
         if any(k in t for k in ('Lỗi', 'Thất bại', 'Thiếu')):
             return 'danger'
         if any(k in t for k in ('Chưa đăng nhập', 'xác minh', 'Tạm dừng', 'Chưa rõ')):
@@ -389,47 +461,91 @@ def _pill_tone(column, text):
 
 def _tone_palette(colors, tone):
     mapping = {
-        'success': (colors.get('success_bg', '#ecfdf5'), colors.get('teal', '#059669')),
-        'warn': (colors.get('mark', '#fffbeb'), colors.get('warn', '#b45309')),
-        'danger': (colors.get('danger_bg', '#fef2f2'), colors.get('danger', '#dc2626')),
-        'info': (colors.get('badge_bg', '#eff6ff'), colors.get('badge_fg', '#1d4ed8')),
-        'pro': (colors.get('pro_bg', '#f3e8ff'), colors.get('pro_fg', '#7e22ce')),
-        'free': (colors.get('free_bg', '#f1f5f9'), colors.get('free_fg', '#334155')),
-        'neutral': (colors.get('neutral_bg', '#f1f5f9'), colors.get('neutral_fg', '#64748b')),
+        'success': (colors.get('success_bg', '#ecfdf5'), colors.get('teal', '#059669'), colors.get('success_border', '#a7f3d0')),
+        'warn': (colors.get('mark', '#fffbeb'), colors.get('warn', '#b45309'), colors.get('warn_border', '#fde68a')),
+        'danger': (colors.get('danger_bg', '#fef2f2'), colors.get('danger', '#dc2626'), colors.get('danger_border', '#fecaca')),
+        'info': (colors.get('badge_bg', '#eff6ff'), colors.get('badge_fg', '#1d4ed8'), colors.get('badge_border', '#bfdbfe')),
+        'queued': (colors.get('neutral_bg', '#f8fafc'), colors.get('accent', '#2563eb'), colors.get('badge_border', '#bfdbfe')),
+        'pro': (colors.get('pro_bg', '#f5f3ff'), colors.get('pro_fg', '#7c3aed'), colors.get('pro_border', '#ddd6fe')),
+        'free': (colors.get('free_bg', '#f1f5f9'), colors.get('free_fg', '#334155'), colors.get('free_border', '#e2e8f0')),
+        'neutral': (colors.get('neutral_bg', '#f8fafc'), colors.get('neutral_fg', '#64748b'), colors.get('neutral_border', '#e2e8f0')),
     }
-    return mapping.get(tone, (colors.get('neutral_bg', '#f1f5f9'), colors.get('ink', '#0f172a')))
+    return mapping.get(tone, (colors.get('neutral_bg', '#f8fafc'), colors.get('ink', '#0f172a'), colors.get('line', '#e2e8f0')))
 
 
 class AccountDelegate(QStyledItemDelegate):
-    """Draw crisp rounded checkboxes with white checkmark and color-coded status pills."""
+    """Draw modern row states, animated per-row spinners, bordered status pills, and action chips."""
 
-    def __init__(self, model, parent=None):
+    def __init__(self, model, proxy, parent=None):
         super().__init__(parent)
         self.account_model = model
+        self.proxy = proxy
+
+    def _source_row(self, index):
+        return self.proxy.mapToSource(index).row() if self.proxy is not None else index.row()
+
+    def _fill_row_bg(self, painter, option, index, colors):
+        src_row = self._source_row(index)
+        live = self.account_model.row_live_state(src_row)
+        if live == 'RUNNING':
+            bg = colors.get('running_bg', colors['selected'])
+        elif option.state & QStyle.StateFlag.State_Selected:
+            bg = colors['selected']
+        elif src_row == self.account_model.hovered_row:
+            bg = colors['hover']
+        elif option.features & option.ViewItemFeature.Alternate:
+            bg = colors['alt']
+        else:
+            bg = colors['surface']
+        painter.fillRect(option.rect, QColor(bg))
+        # Crisp hairline row divider
+        painter.setPen(QPen(QColor(colors.get('row_line', colors['line'])), 1.0))
+        y = option.rect.bottom()
+        painter.drawLine(option.rect.left(), y, option.rect.right(), y)
+        # Vibrant left accent strip on the first column when this account is actively processing
+        if live == 'RUNNING' and index.column() == 0:
+            painter.fillRect(QRectF(option.rect.x(), option.rect.y() + 2, 3.0, option.rect.height() - 4),
+                             QColor(colors['accent']))
+        return live, src_row == self.account_model.hovered_row
 
     def paint(self, painter, option, index):
         colors = self.account_model.colors
+        if not colors:
+            super().paint(painter, option, index)
+            return
         column = index.column()
-        if column == 0 and colors:
+        if column == 0:
             self._paint_checkbox(painter, option, index, colors)
             return
-        if column in PILL_COLUMNS and colors:
+        if column == ACTION_COLUMN:
+            self._paint_action_chip(painter, option, index, colors)
+            return
+        if column in PILL_COLUMNS:
             text = str(index.data(Qt.ItemDataRole.DisplayRole) or '')
             tone = _pill_tone(column, text)
             if tone:
-                self._paint_pill(painter, option, text, tone, colors)
+                self._paint_pill(painter, option, index, text, tone, colors)
                 return
-        super().paint(painter, option, index)
+        # Standard text cell with unified hover / running background + hairline divider
+        painter.save()
+        self._fill_row_bg(painter, option, index, colors)
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or '')
+        fg = index.data(Qt.ItemDataRole.ForegroundRole)
+        font = index.data(Qt.ItemDataRole.FontRole) or option.font
+        align = index.data(Qt.ItemDataRole.TextAlignmentRole)
+        if align is None:
+            align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        painter.setFont(font)
+        painter.setPen(fg if isinstance(fg, QColor) else QColor(colors['ink']))
+        text_rect = option.rect.adjusted(10, 0, -10, 0)
+        elided = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(10, text_rect.width()))
+        painter.drawText(text_rect, align, elided)
+        painter.restore()
 
     def _paint_checkbox(self, painter, option, index, colors):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, QColor(colors['selected']))
-        elif option.features & option.ViewItemFeature.Alternate:
-            painter.fillRect(option.rect, QColor(colors['alt']))
-        else:
-            painter.fillRect(option.rect, QColor(colors['surface']))
+        self._fill_row_bg(painter, option, index, colors)
         checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked
         size = 17
         rect = QRectF(
@@ -453,36 +569,90 @@ class AccountDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(rect, 4.5, 4.5)
         painter.restore()
 
-    def _paint_pill(self, painter, option, text, tone, colors):
+    def _paint_action_chip(self, painter, option, index, colors):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, QColor(colors['selected']))
-        elif option.features & option.ViewItemFeature.Alternate:
-            painter.fillRect(option.rect, QColor(colors['alt']))
+        _, hovered = self._fill_row_bg(painter, option, index, colors)
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or 'Chi tiết ›')
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        chip_w = min(max(62, option.rect.width() - 14), 76)
+        chip_h = 26
+        chip_rect = QRectF(
+            option.rect.x() + (option.rect.width() - chip_w) / 2,
+            option.rect.y() + (option.rect.height() - chip_h) / 2,
+            chip_w,
+            chip_h,
+        )
+        if hovered or (option.state & QStyle.StateFlag.State_Selected):
+            painter.setBrush(QColor(colors['badge_bg']))
+            painter.setPen(QPen(QColor(colors.get('badge_border', colors['selected_border'])), 1.0))
+            painter.drawRoundedRect(chip_rect, 7, 7)
+            painter.setPen(QColor(colors['accent']))
         else:
-            painter.fillRect(option.rect, QColor(colors['surface']))
-        bg_hex, fg_hex = _tone_palette(colors, tone)
+            painter.setBrush(QColor(colors['surface']))
+            painter.setPen(QPen(QColor(colors['line']), 1.0))
+            painter.drawRoundedRect(chip_rect, 7, 7)
+            painter.setPen(QColor(colors['muted']))
+        painter.drawText(chip_rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+    def _paint_pill(self, painter, option, index, text, tone, colors):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        live, _ = self._fill_row_bg(painter, option, index, colors)
+        is_running_task = index.column() == TASK_COLUMN and live == 'RUNNING'
+        show_dot = index.column() == SESSION_COLUMN or (index.column() == TASK_COLUMN and live == 'QUEUED')
+        if is_running_task:
+            tone = 'info'
+        bg_hex, fg_hex, border_hex = _tone_palette(colors, tone)
         font = QFont(option.font)
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        max_w = max(24, option.rect.width() - 14)
-        elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max_w - 18)
-        pill_w = min(max_w, metrics.horizontalAdvance(elided) + 18)
-        pill_h = 24
+        icon_pad = 18 if is_running_task else (12 if show_dot else 0)
+        max_w = max(32, option.rect.width() - 16)
+        elided = metrics.elidedText(text, Qt.TextElideMode.ElideRight, max(16, max_w - 20 - icon_pad))
+        pill_w = min(max_w, metrics.horizontalAdvance(elided) + 20 + icon_pad)
+        pill_h = 26
         pill_rect = QRectF(
-            option.rect.x() + 6,
+            option.rect.x() + 8,
             option.rect.y() + (option.rect.height() - pill_h) / 2,
             pill_w,
             pill_h,
         )
-        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(bg_hex))
-        painter.drawRoundedRect(pill_rect, 12, 12)
-        painter.setPen(QColor(fg_hex))
-        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, elided)
+        painter.setPen(QPen(QColor(border_hex), 1.0))
+        painter.drawRoundedRect(pill_rect, 13, 13)
+
+        if is_running_task:
+            # Smooth animated circular arc spinner inside the Task pill
+            spin_size = 12
+            spin_rect = QRectF(pill_rect.x() + 8, pill_rect.y() + (pill_h - spin_size) / 2, spin_size, spin_size)
+            track = QColor(fg_hex)
+            track.setAlpha(55)
+            painter.setPen(QPen(track, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawEllipse(spin_rect)
+            painter.setPen(QPen(QColor(fg_hex), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(spin_rect, -self.account_model.spinner_angle * 16, -240 * 16)
+            text_rect = QRectF(pill_rect.x() + 24, pill_rect.y(), pill_w - 30, pill_h)
+            painter.setPen(QColor(fg_hex))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+        elif show_dot:
+            dot_size = 6
+            dot_rect = QRectF(pill_rect.x() + 9, pill_rect.y() + (pill_h - dot_size) / 2, dot_size, dot_size)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(fg_hex))
+            painter.drawEllipse(dot_rect)
+            text_rect = QRectF(pill_rect.x() + 19, pill_rect.y(), pill_w - 25, pill_h)
+            painter.setPen(QColor(fg_hex))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+        else:
+            painter.setPen(QColor(fg_hex))
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, elided)
         painter.restore()
 
 
@@ -496,11 +666,12 @@ class AccountTable(QTableView):
         self.proxy = AccountFilter()
         self.proxy.setSourceModel(self.account_model)
         self.setModel(self.proxy)
-        self.setItemDelegate(AccountDelegate(self.account_model, self))
+        self.setItemDelegate(AccountDelegate(self.account_model, self.proxy, self))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setAlternatingRowColors(True)
+        self.setMouseTracking(True)
         self.setSortingEnabled(True)
         # SQLite already returns the initial row order. Sort only when the user picks a column.
         self.horizontalHeader().setSortIndicatorClearable(True)
@@ -508,21 +679,59 @@ class AccountTable(QTableView):
         self.setShowGrid(False)
         self.setWordWrap(False)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(42)
+        self.verticalHeader().setDefaultSectionSize(48)
         header = self.horizontalHeader()
-        header.setMinimumSectionSize(32)
-        header.setMinimumHeight(38)
+        header.setMinimumSectionSize(36)
+        header.setMinimumHeight(40)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionsMovable(True)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for index, width in enumerate(WIDTHS):
             self.setColumnWidth(index, width)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.setStretchLastSection(True)
         header.moveSection(header.visualIndex(SESSION_COLUMN), 3)
         for index in DEFAULT_HIDDEN_COLUMNS:
             self.setColumnHidden(index, True)
+        self._spinner_timer = QTimer(self, interval=70)
+        self._spinner_timer.timeout.connect(self._tick_spinner)
         self.selectionModel().selectionChanged.connect(lambda *_: self.selection_changed.emit())
         self.account_model.checked.connect(self.selection_changed)
         self.doubleClicked.connect(lambda idx: self.open_detail(idx))
-        self.clicked.connect(lambda idx: self.open_detail(idx) if idx.column() == 13 else None)
+        self.clicked.connect(lambda idx: self.open_detail(idx) if idx.column() == ACTION_COLUMN else None)
+
+    def set_live_tasks(self, mapping):
+        has_running = self.account_model.set_live_tasks(mapping)
+        if has_running and not self._spinner_timer.isActive():
+            self._spinner_timer.start()
+        elif not has_running and self._spinner_timer.isActive():
+            self._spinner_timer.stop()
+
+    def _tick_spinner(self):
+        if not any(v[0] == 'RUNNING' for v in self.account_model.live_tasks.values()):
+            self._spinner_timer.stop()
+            return
+        self.account_model.spinner_angle = (self.account_model.spinner_angle + 24) % 360
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        idx = self.indexAt(event.position().toPoint())
+        src_row = self.proxy.mapToSource(idx).row() if idx.isValid() else -1
+        if src_row != self.account_model.hovered_row:
+            self.account_model.hovered_row = src_row
+            self.viewport().update()
+        if idx.isValid() and idx.column() == ACTION_COLUMN:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self.account_model.hovered_row != -1:
+            self.account_model.hovered_row = -1
+            self.viewport().update()
+        self.unsetCursor()
+        super().leaveEvent(event)
 
     def open_detail(self, index):
         if index.isValid():

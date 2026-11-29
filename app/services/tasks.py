@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import datetime
 from dataclasses import asdict
 from time import monotonic
@@ -155,8 +156,12 @@ class TaskStore:
                     if (inspection.identity_level == 'EXACT' and account.capcut_uid
                             and account.capcut_uid == inspection.account_uid):
                         reconciliation = PaymentReconciliation(self.workspace)
-                        for reference, receipt in inspection.billing_receipts:
+                        receipts = dict.fromkeys(inspection.billing_receipts)
+                        references = Counter(reference for reference, _ in receipts if reference)
+                        for reference, receipt in receipts:
                             try:
+                                if references[reference] > 1:
+                                    raise WorkflowError('Biên nhận CapCut trùng tham chiếu.')
                                 with session.begin_nested():
                                     reconciliation.record_live_observation(session, account, reference, receipt)
                             except WorkflowError:

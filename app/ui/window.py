@@ -337,15 +337,17 @@ class MainWindow(QMainWindow):
 
     def restore_layout(self):
         header = self.table.horizontalHeader()
-        for key, method in [('geometry', self.restoreGeometry), ('columns_v7', header.restoreState),
+        for key, method in [('geometry', self.restoreGeometry), ('columns_v8', header.restoreState),
                             ('splitter_v7', self.splitter.restoreState)]:
             value = self.preferences.value(key, QByteArray(), QByteArray)
             if value:
                 method(value)
+        header.setSectionResizeMode(0, header.ResizeMode.Fixed)
+        header.setStretchLastSection(True)
 
     def persist_layout(self):
         self.preferences.setValue('geometry', self.saveGeometry())
-        self.preferences.setValue('columns_v7', self.table.horizontalHeader().saveState())
+        self.preferences.setValue('columns_v8', self.table.horizontalHeader().saveState())
         self.preferences.setValue('splitter_v7', self.splitter.saveState())
         self.preferences.setValue('simulation_v3', self.demo)
         self.preferences.sync()
@@ -952,8 +954,9 @@ class MainWindow(QMainWindow):
         self.run(start)
 
     def update_execution(self):
-        state, kind, counts, _ = self.tasks.snapshot()
+        state, kind, counts, latest = self.tasks.snapshot()
         busy = self.tasks.busy
+        self.table.set_live_tasks(latest if busy else {})
         batch = not self.demo and self.kind.currentData() == 'CHECK_OFFER'
         no_accounts = not self.summary.get('total') if batch else (
             self.table.proxy.rowCount() == 0 or self.filter.currentData() == 'archived')
@@ -1005,6 +1008,7 @@ class MainWindow(QMainWindow):
         if self.closing:
             return
         state, _, counts, latest = self.tasks.snapshot()
+        self.table.set_live_tasks(latest if self.tasks.busy else {})
         marker = (self.scope_epoch, state, counts, latest)
         if marker != self.last_counts:
             self.last_counts = marker
@@ -1016,6 +1020,7 @@ class MainWindow(QMainWindow):
         self.notice(message, True)
 
     def task_finished(self):
+        self.table.set_live_tasks({})
         if self.closing:
             self.close()
         else:
@@ -1126,6 +1131,7 @@ class MainWindow(QMainWindow):
             self.persist_layout()
             self.poller.stop()
             self.notice_timer.stop()
+            self.table.set_live_tasks({})
             self.tasks.stop()
             if self.browser.loop is None:
                 self.browser_stopped = True

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 from time import monotonic
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout, sync_playwright
 
@@ -251,56 +252,90 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'CapCut không hiển thị ô nhập mật khẩu cho tài khoản này (có thể dùng Google OAuth hoặc OTP).')
 
     # Fill password from OS vault (never logged)
-    try:
-        if origin(page.url) != allowed_origin:
-            return unexpected_origin
-        pwd_input = page.locator(PASSWORD_CONTROL).first
-        pwd_input.fill(password, timeout=budget(4_000))
-        if not _submit_login_step(page, pwd_input, PASSWORD_SUBMIT, budget):
-            return AuthAttemptResult('ERROR', 'AUTH_CONTROL_NOT_CONFIRMED', 'Chưa xác nhận được nút đăng nhập của biểu mẫu mật khẩu.')
-    except (PlaywrightTimeout, PlaywrightError):
-        return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
+    response_error = None
 
-    # Wait for workspace or challenge
-    finish_deadline = min(overall_deadline, monotonic() + 18)
-    form_closed_at = None
-    while monotonic() < finish_deadline:
-        budget(300)
-        if origin(page.url) != allowed_origin:
-            return unexpected_origin
+    def on_response(response):
+        nonlocal response_error
+        if (response_error or origin(response.url) != allowed_origin or response.request.method != 'POST'
+                or urlsplit(response.url).path not in {'/passport/web/email/login/', '/passport/web/user/login/',
+                                                       '/passport/web/email/login', '/passport/web/user/login'}):
+            return
         try:
-            probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
-        except PlaywrightError:
-            probe = {}
-        challenge = _login_challenge(probe)
-        if challenge:
-            return challenge
-        if probe.get('has_avatar'):
-            return AuthAttemptResult('AUTHENTICATED', 'OK')
-        if probe.get('has_invalid_creds'):
-            return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
-        if (probe.get('ready') and not probe.get('has_email_input') and not probe.get('has_password_input')
-                and origin(session_url) == allowed_origin):
-            form_closed_at = form_closed_at or monotonic()
-            if monotonic() - form_closed_at >= 1:
-                # The login modal can close on a public landing page without an account avatar.
-                session = detect_session(page, session_url, budget(10_000), checkpoint)
-                if session.state == 'VALID':
-                    return AuthAttemptResult('AUTHENTICATED', 'OK')
-                if session.state == 'VERIFICATION_REQUIRED':
-                    reason = session.detail
-                    kind = 'MFA_REQUIRED' if reason in {'OTP_REQUIRED', 'MFA'} else 'VERIFICATION_REQUIRED'
-                    return AuthAttemptResult(kind, reason)
-                if session.state == 'ACCESS_RESTRICTED':
-                    return AuthAttemptResult(session.state, session.detail)
-                if session.state == 'TIMEOUT':
-                    return AuthAttemptResult('TIMEOUT', 'TIMEOUT', session.detail)
-                break
-        else:
-            form_closed_at = None
-        page.wait_for_timeout(budget(300))
+            payload = response.json()
+        except (ValueError, PlaywrightError):
+            return
+        data = payload.get('data') if isinstance(payload, dict) and payload.get('message') == 'error' else None
+        if not isinstance(data, dict):
+            return
+        code = str(data.get('error_code', ''))
+        message = str(data.get('description') or '')[:300].casefold()
+        if data.get('captcha') or code in {'1105', '1109'} or 'captcha' in message:
+            response_error = AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA.')
+        elif code in {'1009', '1033'}:
+            response_error = AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Sai tài khoản hoặc mật khẩu CapCut.')
+        elif any(text in message for text in ('two-factor', 'two-step', 'multi-factor')):
+            response_error = AuthAttemptResult('MFA_REQUIRED', 'MFA', 'CapCut yêu cầu xác thực nhiều bước.')
+        elif any(text in message for text in ('verification code', 'verify your email', 'otp', 'mã xác minh')):
+            response_error = AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', 'CapCut yêu cầu mã xác minh.')
+        elif any(text in message for text in ('too many attempts', 'temporarily locked', 'unusual activity', 'frequency')):
+            response_error = AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut tạm giới hạn đăng nhập.')
 
-    return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Chưa xác nhận được trạng thái đăng nhập thành công.')
+    page.on('response', on_response)
+    try:
+        try:
+            if origin(page.url) != allowed_origin:
+                return unexpected_origin
+            pwd_input = page.locator(PASSWORD_CONTROL).first
+            pwd_input.fill(password, timeout=budget(4_000))
+            if not _submit_login_step(page, pwd_input, PASSWORD_SUBMIT, budget):
+                return AuthAttemptResult('ERROR', 'AUTH_CONTROL_NOT_CONFIRMED', 'Chưa xác nhận được nút đăng nhập của biểu mẫu mật khẩu.')
+        except (PlaywrightTimeout, PlaywrightError):
+            return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
+
+        # Wait for workspace or challenge
+        finish_deadline = min(overall_deadline, monotonic() + 18)
+        form_closed_at = None
+        while monotonic() < finish_deadline:
+            budget(300)
+            if origin(page.url) != allowed_origin:
+                return unexpected_origin
+            if response_error:
+                return response_error
+            try:
+                probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
+            except PlaywrightError:
+                probe = {}
+            challenge = _login_challenge(probe)
+            if challenge:
+                return challenge
+            if probe.get('has_avatar'):
+                return AuthAttemptResult('AUTHENTICATED', 'OK')
+            if probe.get('has_invalid_creds'):
+                return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
+            if (probe.get('ready') and not probe.get('has_email_input') and not probe.get('has_password_input')
+                    and origin(session_url) == allowed_origin):
+                form_closed_at = form_closed_at or monotonic()
+                if monotonic() - form_closed_at >= 1:
+                    # The login modal can close on a public landing page without an account avatar.
+                    session = detect_session(page, session_url, budget(10_000), checkpoint)
+                    if session.state == 'VALID':
+                        return AuthAttemptResult('AUTHENTICATED', 'OK')
+                    if session.state == 'VERIFICATION_REQUIRED':
+                        reason = session.detail
+                        kind = 'MFA_REQUIRED' if reason in {'OTP_REQUIRED', 'MFA'} else 'VERIFICATION_REQUIRED'
+                        return AuthAttemptResult(kind, reason)
+                    if session.state == 'ACCESS_RESTRICTED':
+                        return AuthAttemptResult(session.state, session.detail)
+                    if session.state == 'TIMEOUT':
+                        return AuthAttemptResult('TIMEOUT', 'TIMEOUT', session.detail)
+                    break
+            else:
+                form_closed_at = None
+            page.wait_for_timeout(budget(300))
+
+        return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Chưa xác nhận được trạng thái đăng nhập thành công.')
+    finally:
+        page.remove_listener('response', on_response)
 
 
 def authenticate_owner_interactive(context, page, url, token, *, wait_budget_seconds=None):

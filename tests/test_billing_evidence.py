@@ -89,6 +89,9 @@ class BillingEvidenceTests(unittest.TestCase):
                        transaction_at=utc_now().isoformat() + 'Z', reference='checkout-fixture')
         save('CHECK_OFFER', billing_receipts=[receipt | {'total': '24000 VND'}])
         self.assertEqual(self.workspace.dashboard(False)['held'], 23000)
+        save('CHECK_OFFER', billing_receipts=[receipt, receipt | {'transaction_id': 'second-txn'}])
+        self.assertEqual(self.workspace.dashboard(False)['held'], 23000)
+        self.assertEqual(self.payments.history(account.id), [])
         save('CHECK_OFFER', billing_receipts=[receipt])
         self.assertEqual(self.workspace.account(account.id).state, State.PAID)
         self.assertEqual(self.payments.history(account.id)[0].source, ReceiptSource.PROVIDER_VERIFIED)
@@ -99,6 +102,20 @@ class BillingEvidenceTests(unittest.TestCase):
             subscription_id='capcut-contract'))
         self.assertEqual(self.workspace.account(account.id).state, State.CANCEL_VERIFIED)
         self.assertEqual(self.subscriptions.history(account.id)[0].source, 'CAPCUT_LIVE')
+
+    def test_partial_external_pro_read_records_observation_without_financial_transition(self):
+        store = TaskStore(self.workspace)
+        task_id, _, _ = store.prepare([self.first.id], 'CHECK_OFFER')[0]
+        inspection = map_checker_output(self.first, dict(status='OK', authenticated=True, identity='f***t@example.org',
+            identity_match_type='MASKED_EMAIL', account_uid='observed-uid', tier='PRO', plan_label='Pro',
+            subscription=dict(state='UNKNOWN', renewal_status='UNKNOWN', source='CapCut Web current plan')))
+        self.assertEqual(store.finished(task_id, self.first.id, 'test', 'SUCCESS', 'fixture', inspection), 'SUCCESS')
+        current = self.workspace.account(self.first.id)
+        observed = self.subscriptions.history(self.first.id)[0]
+        self.assertEqual(current.state, State.PENDING)
+        self.assertFalse(current.capcut_uid)
+        self.assertEqual((observed.plan, observed.status, observed.renewal_status, observed.source),
+                         ('CapCut Pro', SubscriptionStatus.UNKNOWN, RenewalStatus.UNKNOWN, 'CAPCUT_LIVE'))
 
     def test_import_requires_confirmation_and_rejects_sensitive_or_ambiguous_data(self):
         receipt = parse_receipt(self.fixture())

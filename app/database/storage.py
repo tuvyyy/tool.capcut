@@ -325,6 +325,12 @@ def _checkout_restrictions(db):
     return set(db.execute("SELECT profile_key, capcut_uid FROM accounts WHERE checkout_access_status='RESTRICTED'"))
 
 
+def _checkout_evidence(db):
+    return set(db.execute("""SELECT a.profile_key, i.* FROM account_inspections i
+        JOIN accounts a ON a.id=i.account_id
+        WHERE i.checkout_details IS NOT NULL AND i.checkout_details != 'null'"""))
+
+
 def _auth_preferences(db):
     return set(db.execute("SELECT profile_key, email, auth_method FROM accounts WHERE auth_method != 'AUTO'"))
 
@@ -343,7 +349,8 @@ def _restore_current(database, candidate):
                            for table in BILLING_TABLES)
         lost_renewal = not _renewal_snapshot(active).issubset(_renewal_snapshot(incoming))
         lost_finance = (not _financial_snapshot(active).issubset(_financial_snapshot(incoming))
-                        or not _review_snapshot(active).issubset(_review_snapshot(incoming)))
+                        or not _review_snapshot(active).issubset(_review_snapshot(incoming))
+                        or not _checkout_evidence(active).issubset(_checkout_evidence(incoming)))
         if lost_billing or lost_renewal or lost_finance:
             raise WorkflowError('Bản sao sẽ làm lùi lịch sử thanh toán hoặc bằng chứng gói. Hãy chọn bản sao mới hơn.')
         active_emergency = active.execute('SELECT emergency FROM settings WHERE id=1').fetchone()
