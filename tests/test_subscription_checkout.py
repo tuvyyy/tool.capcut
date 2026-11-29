@@ -15,12 +15,14 @@ from app.database import Database
 from app.database.storage import SCHEMA_VERSION, V8_INSPECTION_COLUMNS, connection, integrity, migrate_schema
 from app.models import Payment
 from app.providers.capcut_live_provider import map_checker_output
+from app.providers.billing_receipt import ReceiptSource
 from app.providers.inspection_provider import VerificationRequired
 from app.providers.mock_provider import MockOfferProvider
 from app.providers.stripe_test_provider import StripeTestProvider
 from app.providers.subscription_provider import parse_subscription_fields
 from tools.background_account_checker import read_subscription_dom
 from app.services.checkout_engine import CheckoutEngine
+from app.services.payment_reconciliation import PaymentReconciliation
 from app.services.subscription_engine import SubscriptionEngine
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
@@ -158,6 +160,24 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         engine.verify_cancellation(self.account.id, 'sub_fixture')
         self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_VERIFIED)
 
+    def test_restart_reads_back_effective_cancellation_without_resending(self):
+        self.invoice.update(payment_intent='pi_fixture', status_transitions={'paid_at': int(self.now.timestamp())})
+        self.paid()
+        receipt = PaymentReconciliation(self.workspace).history(self.account.id)[0]
+        self.assertEqual((receipt.transaction_id, receipt.invoice_id), ('pi_fixture', 'in_fixture'))
+        self.assertEqual(receipt.source, ReceiptSource.PROVIDER_VERIFIED)
+        self.assertIsNotNone(receipt.transaction_at)
+        engine = SubscriptionEngine(self.workspace, self.provider)
+        engine.verify_active(self.account.id, 'sub_fixture')
+        engine.disable_renewal(self.account.id, 'sub_fixture', approved_email=self.account.email)
+        self.workspace.recover()
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_UNKNOWN)
+        self.subscription.update(status='canceled', ended_at=int(self.now.timestamp()))
+        engine.verify_cancellation(self.account.id, 'sub_fixture')
+        self.assertEqual(self.workspace.account(self.account.id).state, State.CANCEL_VERIFIED)
+        self.assertEqual(engine.history(self.account.id)[0].cancellation, 'EFFECTIVE')
+        self.assertEqual(len([request for request in self.requests if request[1]]), 1)
+
     def test_live_credentials_and_accounts_are_rejected(self):
         with self.assertRaises(WorkflowError):
             StripeTestProvider('sk_live_fixture')
@@ -203,6 +223,27 @@ class SubscriptionCheckoutTests(unittest.TestCase):
         self.assertEqual(values['renewal_status'], 'OFF')
         self.assertIsNone(fields['started_on'])
         self.assertIsNone(parse_subscription_fields({'expires_on': '01/02/2027'})['expires_on'])
+        self.assertEqual(parse_subscription_fields({'state': None})['subscription_state'], 'UNKNOWN')
+
+    def test_checker_preserves_captcha_mfa_and_otp_reasons(self):
+        pages = {
+            'CAPTCHA': '<div id="captcha-test">captcha</div>',
+            'MFA': '<div role="dialog">Two-factor authentication</div>',
+            'OTP_REQUIRED': '<input autocomplete="one-time-code">',
+        }
+        url = 'http://127.0.0.1:12345/account'
+        from tools.background_account_checker import empty_steps, read_capcut_account_ui
+
+        with sync_playwright() as p, p.chromium.launch(headless=True) as browser:
+            page = browser.new_page()
+            for reason, html in pages.items():
+                with self.subTest(reason=reason):
+                    page.route(url, lambda route: route.fulfill(body=html, content_type='text/html'))
+                    raw = read_capcut_account_ui(page, url, self.account.email, 2_000, empty_steps())
+                    page.unroute(url)
+                    with self.assertRaises(VerificationRequired) as caught:
+                        map_checker_output(self.account, raw)
+                    self.assertEqual(caught.exception.reason, reason)
 
     def test_capcut_dom_preserves_current_ultra_and_missing_renewal(self):
         from tools.background_account_checker import empty_steps, read_capcut_account_ui

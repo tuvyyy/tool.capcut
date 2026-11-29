@@ -21,6 +21,11 @@ from app.services.workspace import Workspace
 from app.ui.window import MainWindow
 
 
+class ExistingSessionProvider(CapCutLiveProvider):
+    def inspect(self, account, token):
+        return self._inspect(account, token, checkout=False)
+
+
 def verify(source, result_root, timeout):
     if source.resolve() == result_root.resolve():
         raise ValueError('Acceptance requires a separate result directory.')
@@ -32,7 +37,7 @@ def verify(source, result_root, timeout):
     workspace = scopes[False]
     accounts = workspace.accounts(False)
     qt = QApplication.instance() or QApplication([])
-    window = MainWindow(scopes, result_root, inspector=CapCutLiveProvider(source / 'profiles'))
+    window = MainWindow(scopes, result_root, inspector=ExistingSessionProvider(source / 'profiles'))
     window.scope.setCurrentIndex(window.scope.findData(False))
     window.show()
     try:

@@ -62,7 +62,7 @@ SNAPSHOT = """({selectors, url}, waitForData) => {
     return false;
 }"""
 
-CAPCUT_STATE_PROBE = """() => {
+CAPCUT_STATE_PROBE = r"""() => {
     const visible = el => {
         if (!el) return false;
         const r = el.getBoundingClientRect();
@@ -74,7 +74,11 @@ CAPCUT_STATE_PROBE = """() => {
         '[class*="captcha-verify"]',
         '[class*="secsdk-captcha"]',
     ];
-    const verification = captchaSelectors.some(sel => [...document.querySelectorAll(sel)].some(visible));
+    const captcha = captchaSelectors.some(sel => [...document.querySelectorAll(sel)].some(visible));
+    const otp = [...document.querySelectorAll('input[autocomplete="one-time-code"]')].some(visible);
+    const mfa = [...document.querySelectorAll('[role="dialog"], main')].some(el => visible(el) &&
+        /two.factor authentication|two.step verification|multi.factor authentication|xác thực hai bước|xác thực nhiều bước/i.test(el.innerText || ''));
+    const verification_reason = captcha ? 'CAPTCHA' : otp ? 'OTP_REQUIRED' : mfa ? 'MFA' : '';
     const avatar = [...document.querySelectorAll('.user-avatar, .lv-avatar')].find(visible);
     const upgradeBtn = [...document.querySelectorAll('button.credit-section')].find(visible);
     const loginButtons = [...document.querySelectorAll('button, a, [role="button"]')].filter(el => {
@@ -85,7 +89,8 @@ CAPCUT_STATE_PROBE = """() => {
     return {
         url: location.href,
         title: document.title,
-        verification,
+        verification: Boolean(verification_reason),
+        verification_reason,
         has_avatar: Boolean(avatar),
         has_upgrade_button: Boolean(upgradeBtn),
         has_login_prompt: loginButtons.length > 0 && !avatar,
@@ -384,7 +389,8 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
         return result("UNEXPECTED_ORIGIN", failed_step="SESSION_VALID", steps=steps, **details)
     if probe.get("verification"):
         steps["SESSION_VALID"] = "BLOCKED"
-        return result("VERIFICATION_REQUIRED", failed_step="SESSION_VALID", steps=steps, **details)
+        return result("VERIFICATION_REQUIRED", failed_step="SESSION_VALID", steps=steps,
+                      verification_reason=probe.get("verification_reason"), **details)
     if not probe.get("has_avatar"):
         steps["SESSION_VALID"] = "FAILED"
         public_redirect = probe.get("public_landing") and urlsplit(url).path != '/'

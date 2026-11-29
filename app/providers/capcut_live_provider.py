@@ -71,7 +71,8 @@ def map_checker_output(account, raw):
     if status == 'NEEDS_LOGIN':
         raise VerificationRequired('EXPIRED' if raw.get('session_reason') == 'PREVIOUSLY_VALID' else 'NEEDS_LOGIN')
     if status == 'VERIFICATION_REQUIRED':
-        raise VerificationRequired('CAPTCHA')
+        reason = raw.get('verification_reason')
+        raise VerificationRequired(reason if reason in {'CAPTCHA', 'MFA', 'OTP_REQUIRED'} else 'SECURITY')
     if status == 'ACCESS_DENIED':
         code = raw.get('http_status')
         raise VerificationRequired(f'HTTP_{code}' if code in (403, 429) else 'ACCESS_DENIED')
@@ -107,7 +108,8 @@ def map_checker_output(account, raw):
     if not plan_label:
         plan_label = 'Free' if membership == 'FREE' else ('CapCut Pro' if membership == 'PRO' else 'UNKNOWN')
 
-    prices = raw.get('prices') or {}
+    price_scope = 'MODAL_DISPLAY' if raw.get('price_source') == 'account_upgrade_modal' else 'UNKNOWN'
+    prices = (raw.get('prices') or {}) if price_scope != 'UNKNOWN' else {}
     fallback_currency = prices.get('currency')
     original_int, orig_currency = parse_dom_money(prices.get('original'), fallback_currency)
     purchase_raw = prices.get('offer') or prices.get('purchase')
@@ -121,9 +123,6 @@ def map_checker_output(account, raw):
         currency_code(fallback_currency) if fallback_currency else None
     )
     period = parse_dom_period(prices.get('billing_cycle'), prices.get('active_tab'), prices.get('terms'))
-
-    price_source = raw.get('price_source')
-    price_scope = 'MODAL_DISPLAY' if price_source == 'account_upgrade_modal' else 'UNKNOWN'
 
     original_price = original_int
     offer_price = purchase_int if prices.get('offer') else None
@@ -211,7 +210,7 @@ class CapCutLiveProvider:
                                    else Browser._executable())
 
     def _timeout_ms(self, token):
-        return max(1_000, int(token.remaining() * 1000))
+        return max(1, int(token.remaining() * 1000))
 
     def _can_authenticate(self, account):
         method = getattr(account, 'auth_method', 'AUTO') or 'AUTO'
@@ -297,10 +296,10 @@ class CapCutLiveProvider:
             except PlaywrightError as error:
                 raise WorkflowError(f'Không mở được hồ sơ trình duyệt nền ({type(error).__name__}).') from error
 
-            steps['BROWSER_STARTED'] = 'OK'
-            token.report('BROWSER_STARTED', outcome='OK', elapsed_ms=int((monotonic() - launch_started) * 1000))
-            steps['PROFILE_LOADED'] = 'OK'
             try:
+                steps['BROWSER_STARTED'] = 'OK'
+                token.report('BROWSER_STARTED', outcome='OK', elapsed_ms=int((monotonic() - launch_started) * 1000))
+                steps['PROFILE_LOADED'] = 'OK'
                 token.checkpoint()
                 page = context.pages[0] if context.pages else context.new_page()
                 should_read_uid = bool(account.capcut_uid) or (self.read_uid and token.remaining() > 7.0)
@@ -334,7 +333,6 @@ class CapCutLiveProvider:
                 raise
             finally:
                 close_started = monotonic()
-                token.report('BROWSER_CLOSED', outcome='RUNNING')
                 try:
                     context.close()
                     token.report('BROWSER_CLOSED', outcome='OK', elapsed_ms=int((monotonic() - close_started) * 1000))

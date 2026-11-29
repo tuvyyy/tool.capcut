@@ -43,9 +43,12 @@ class CancellationToken:
         self.progress = progress
         self.stage = ''
         self.read_completed_at = None
+        self.auth_started = False
 
     def report(self, stage, **values):
         self.stage = stage
+        if stage == 'AUTH_STARTED':
+            self.auth_started = True
         if self.progress:
             self.progress(stage, **values)
 
@@ -235,7 +238,7 @@ class TaskManager(QObject):
                     token.check_result()
                     return result
                 except (OperationalError, RetryableInspectionError):
-                    if attempt == 2 or kind not in self.READ_KINDS or kind == 'CHECK_CHECKOUT':
+                    if attempt == 2 or kind not in self.READ_KINDS or kind == 'CHECK_CHECKOUT' or token.auth_started:
                         raise
                     token.stopped.wait(0.12)
         except TaskCancelled:

@@ -1,14 +1,64 @@
-from PySide6.QtWidgets import QCheckBox
 import os
+from pathlib import Path
+
+from PySide6.QtWidgets import QCheckBox, QFileDialog
 
 from app.core.offer_check import offer_payment_block
 from app.core.quote import FOREIGN_QUOTE, VND, parse_quote_price
 from app.core.state_machine import Platform, State, WorkflowError
 from app.providers.base_provider import PaymentResult
+from app.providers.billing_receipt import parse_receipt
 from app.providers.mock_provider import MockPaymentProvider
 from app.providers.stripe_test_provider import StripeTestProvider
 from app.services.checkout_engine import CheckoutEngine
-from app.ui.common import Form, choices, field, money
+from app.services.payment_reconciliation import PaymentReconciliation, UNRESOLVED_PAYMENTS
+from app.ui.common import Form, button, choices, field, label, money, time_text
+
+
+RECEIPT_LABELS = {'PENDING': 'Đang xử lý', 'PAID': 'Đã thanh toán', 'FAILED': 'Thất bại',
+                  'REFUNDED': 'Đã hoàn tiền', 'UNKNOWN': 'Chưa xác định'}
+
+
+def receipt_amount(amount, currency):
+    return money(amount) if currency == VND else f'{amount:,} đơn vị nhỏ nhất ({currency})'
+
+
+def import_structured_receipt(window, item, *, attach=False):
+    account, payment = item.account, item.payment
+    if account.demo or account.archived:
+        raise WorkflowError('Chọn tài khoản Live đang theo dõi để nhập biên nhận.')
+    if attach and not payment:
+        raise WorkflowError('Chọn giao dịch cần đối soát trước khi nhập biên nhận.')
+    name, _ = QFileDialog.getOpenFileName(window, 'Chọn biên nhận có cấu trúc', '', 'Biên nhận JSON (*.json)')
+    if not name:
+        return False
+    try:
+        with Path(name).open('rb') as source:
+            payload = source.read(32_769)
+        if len(payload) > 32_768:
+            raise WorkflowError('Tệp biên nhận JSON vượt quá 32 KiB.')
+        receipt = parse_receipt(payload.decode('utf-8-sig'))
+    except (OSError, UnicodeError):
+        raise WorkflowError('Không đọc được tệp JSON UTF-8 đã chọn.') from None
+    dialog = Form(window, 'Đối chiếu biên nhận', f'{account.email} · {receipt.platform} · {receipt.provider}')
+    for title, value in (
+            ('Email từ biên nhận', receipt.account_email), ('Gói', receipt.plan),
+            ('Trạng thái', RECEIPT_LABELS[receipt.status]), ('Tổng tiền', receipt_amount(receipt.amount_minor, receipt.currency)),
+            ('Thời điểm giao dịch', time_text(receipt.transaction_at, full=True)),
+            ('Mã giao dịch', receipt.transaction_id), ('Mã hóa đơn', receipt.invoice_id),
+            ('Mã subscription', receipt.subscription_id), ('Bằng chứng', receipt.evidence)):
+        if value is not None:
+            dialog.fields.addRow(title, label(value, wrap=True))
+    approval = QCheckBox('Tôi đã đối chiếu biên nhận từ nền tảng mua với đúng gói và tài khoản CapCut')
+    dialog.fields.addRow(approval)
+    if attach:
+        dialog.fields.addRow(label(f'Đối soát khoản đang giữ cho giao dịch #{payment.id}.', wrap=True))
+    engine = PaymentReconciliation(window.workspace)
+    if dialog.show_for(lambda: engine.import_receipt(account.id, receipt, confirmed=approval.isChecked(),
+                                                     payment_id=payment.id if attach else None), 'Lưu biên nhận'):
+        window.saved('Đã lưu biên nhận do người dùng đối chiếu.')
+        return True
+    return False
 
 
 def stripe_test_provider():
@@ -112,7 +162,7 @@ def open_checkout(window, item):
 
 def reconcile(window, item):
     payment, account = item.payment, item.account
-    if not payment or payment.status not in {'PROCESSING', 'UNKNOWN'}:
+    if not payment or payment.status not in UNRESOLVED_PAYMENTS:
         window.notice('Tài khoản chưa có giao dịch cần đối soát.', True)
         return
     if account.demo and payment.checkout_session_id:
@@ -135,6 +185,12 @@ def reconcile(window, item):
     dialog.fields.addRow('Thực trả (VND)', amount)
     if not account.demo:
         dialog.fields.addRow('Email đã đối chiếu', email)
+
+        def import_receipt():
+            if window.run(lambda: import_structured_receipt(window, item, attach=True)):
+                dialog.reject()
+
+        dialog.fields.addRow(button('Nhập biên nhận JSON', import_receipt))
 
     def toggle(*_):
         outcome = result.currentData()

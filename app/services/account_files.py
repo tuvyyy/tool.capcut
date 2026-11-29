@@ -7,7 +7,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils import get_column_letter
 
-from app.core.quote import quote_amount
+from app.core.quote import inspection_amounts, quote_amount
 from app.core.state_machine import State, WorkflowError
 from app.core.security import normalize_email, redact, safe_text
 
@@ -173,13 +173,13 @@ def _report_row(account, inspection=None, task=None):
     currency = account.offer_currency
     if inspection is not None:
         insp_currency = inspection.currency
-        observed_price = inspection.purchase_price if inspection.purchase_price is not None else inspection.offer_price
+        _, observed_price, renewal = inspection_amounts(inspection)
         insp_fields = (
             inspection.session_status or 'UNKNOWN',
             inspection.membership or 'UNKNOWN',
             inspection.plan or 'UNKNOWN',
             quote_amount(observed_price, insp_currency) if insp_currency else None,
-            quote_amount(inspection.renewal_price, insp_currency) if insp_currency else None,
+            quote_amount(renewal, insp_currency) if insp_currency else None,
             insp_currency or 'UNKNOWN',
             inspection.period or 'UNKNOWN',
             inspection.price_scope or 'UNKNOWN',

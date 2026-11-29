@@ -10,8 +10,8 @@ from app.core.state_machine import Platform
 from app.core.task_manager import CancellationToken, TaskManager
 from app.database.storage import open_scopes
 from app.providers.capcut_live_provider import CapCutLiveProvider, map_checker_output
-from app.providers.inspection_provider import AccountInspection, VerificationRequired
-from app.services.auth_engine import AuthAttemptResult
+from app.providers.inspection_provider import AccountInspection, RetryableInspectionError, VerificationRequired
+from app.services.auth_engine import AuthAttemptResult, authenticate_email_password
 from app.services.credential_vault import CredentialVault, MemoryCredentialVault
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
@@ -103,6 +103,53 @@ class AuthEngineTests(unittest.TestCase):
                     with self.assertRaises(VerificationRequired) as ctx:
                         provider.inspect(account, CancellationToken(Event(), 20))
                     self.assertEqual(ctx.exception.reason, expected_reason)
+
+    def test_authentication_checks_origin_and_challenge_before_credentials(self):
+        for url, probe, reason in (
+            ('https://other.example/login', {'has_email_input': True}, 'SECURITY'),
+            ('https://www.capcut.com/login', {'has_avatar': True, 'has_captcha': True}, 'CAPTCHA'),
+            ('https://www.capcut.com/login', {'has_avatar': True, 'has_mfa': True}, 'MFA'),
+            ('https://www.capcut.com/login', {'has_avatar': True, 'has_otp': True}, 'OTP_REQUIRED'),
+        ):
+            with self.subTest(reason=reason):
+                page = MagicMock(url=url)
+                page.goto.return_value.status = 200
+                page.evaluate.return_value = probe
+                outcome = authenticate_email_password(page, 'owner@example.org', 'fixture', 2_000)
+                self.assertEqual(outcome.reason, reason)
+                page.locator.assert_not_called()
+
+    def test_signed_out_profile_without_vault_credential_has_explicit_outcome(self):
+        self.workspace.add_accounts([('missing@example.org', '')])
+        account = self.workspace.accounts(False)[0]
+        profile = self.root / 'profiles' / account.profile_key
+        profile.mkdir(parents=True)
+        (profile / 'Local State').touch()
+        provider = CapCutLiveProvider(self.root / 'profiles', executable=Path('msedge.exe'), vault=MemoryCredentialVault())
+        with patch.object(provider, '_inspect_locked', side_effect=VerificationRequired('NEEDS_LOGIN')), \
+                patch.object(provider.auth_engine, '_run_headless_email_auth') as login:
+            manager = TaskManager(provider)
+            self.assertTrue(manager.start(self.workspace, [account.id], 'CHECK_OFFER', 1, 10))
+            self.assertTrue(wait_for(lambda: not manager.busy, 15))
+        login.assert_not_called()
+        self.assertEqual(manager.snapshot()[2], {'NEEDS_LOGIN': 1})
+        self.assertTrue(TaskStore(self.workspace).history(account.id)[0].detail.startswith('NO_AUTH_SOURCE · '))
+
+    def test_failed_inspection_handoff_does_not_repeat_login(self):
+        self.workspace.add_accounts([('handoff@example.org', '')])
+        account = self.workspace.accounts(False)[0]
+
+        def attempt(_, token):
+            token.report('AUTH_STARTED', outcome='EMAIL_PASSWORD')
+            raise RetryableInspectionError('Fixture handoff interrupted')
+
+        provider = MagicMock()
+        provider.inspect.side_effect = attempt
+        manager = TaskManager(provider)
+        self.assertTrue(manager.start(self.workspace, [account.id], 'CHECK_OFFER', 1, 10))
+        self.assertTrue(wait_for(lambda: not manager.busy, 15))
+        provider.inspect.assert_called_once()
+        self.assertEqual(manager.snapshot()[2], {'FAILED': 1})
 
     def test_stale_and_unknown_latest_prices_are_never_shown_as_fresh_verified_prices(self):
         self.workspace.add_accounts([('stale@example.org', '')])

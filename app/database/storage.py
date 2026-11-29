@@ -9,6 +9,7 @@ from app.core.state_machine import WorkflowError
 
 
 SCHEMA_VERSION = 12
+BILLING_TABLES = ('billing_receipts', 'billing_subscription_observations')
 COLUMNS = {
     'accounts': {
         'tags': "TEXT NOT NULL DEFAULT ''", 'archived': 'BOOLEAN NOT NULL DEFAULT 0',
@@ -74,6 +75,11 @@ V12_ACCOUNT_COLUMNS = {
 }
 
 
+def _receipt_source_missing(db):
+    columns = {field[1] for field in db.execute('PRAGMA table_info(billing_receipts)')}
+    return bool(columns) and 'source' not in columns
+
+
 @contextmanager
 def connection(path, readonly=False):
     path = Path(path).resolve()
@@ -121,12 +127,14 @@ def migrate_schema(path):
     with connection(path, True) as db:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").fetchone()
+        add_receipt_source = _receipt_source_missing(db)
     if version > SCHEMA_VERSION:
         raise WorkflowError('Cơ sở dữ liệu do phiên bản AccRe mới hơn tạo.')
-    if version == SCHEMA_VERSION:
+    if version == SCHEMA_VERSION and not add_receipt_source:
         return
     if legacy:
-        backup(path, _new_backup(path, f'before-schema-v{max(2, version + 1)}'))
+        title = f'before-schema-v{max(2, version + 1)}' if version < SCHEMA_VERSION else 'before-receipt-source'
+        backup(path, _new_backup(path, title))
     with connection(path) as db, db:
         db.execute('BEGIN IMMEDIATE')
         if legacy:
@@ -172,6 +180,8 @@ def migrate_schema(path):
                 db.execute("""UPDATE accounts SET renewal_status='OFF', renewal_checked_at=cancel_verified_at
                     WHERE state IN ('CANCEL_VERIFIED','COMPLETED') AND cancel_verified_at IS NOT NULL
                           AND cancel_evidence != '' AND expires_on IS NOT NULL AND renewal_status='UNVERIFIED'""")
+        if _receipt_source_missing(db):
+            db.execute("ALTER TABLE billing_receipts ADD COLUMN source VARCHAR(20) NOT NULL DEFAULT 'LEGACY_UNKNOWN'")
         db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 
 
@@ -188,6 +198,8 @@ def _set_mode(db, mode, origin):
 
 def _split(db, mode, origin):
     other = 1 if mode == 'live' else 0
+    for table in BILLING_TABLES:
+        db.execute(f'DELETE FROM {table} WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM account_inspections WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM tasks WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
     db.execute('DELETE FROM renewal_reviews WHERE account_id IN (SELECT id FROM accounts WHERE demo=?)', (other,))
@@ -259,11 +271,11 @@ def open_scopes(root):
 
 def _financial_snapshot(db):
     return set(db.execute("""SELECT p.reference,p.status,p.amount,p.actual_amount,p.budget_day,
+        p.offer_revision,p.session_token,p.created_at,p.started_at,p.reconciled_at,
         a.profile_key,a.email,a.state,a.activated_on,a.expires_on,a.cancel_verified_at,
         a.renewal_status,a.renewal_on,a.renewal_checked_at,p.evidence,a.cancel_evidence,
         p.checkout_session_id,p.receipt_id,p.subscription_id
-        FROM payments p JOIN accounts a ON a.id=p.account_id
-        WHERE p.status IN ('PROCESSING','UNKNOWN','PAID','FAILED')"""))
+        FROM payments p JOIN accounts a ON a.id=p.account_id"""))
 
 
 def restore(database, candidate):
@@ -276,7 +288,9 @@ def restore(database, candidate):
         marker = _mode(active)
         if version not in range(2, SCHEMA_VERSION + 1) or marker is None or _mode(source) != marker:
             raise WorkflowError('Bản sao cần cùng phạm vi, nguồn dữ liệu và phiên bản schema được hỗ trợ.')
-    if version < SCHEMA_VERSION:
+        tables = {name for name, in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        needs_billing = not tables.issuperset(BILLING_TABLES) or _receipt_source_missing(source)
+    if version < SCHEMA_VERSION or needs_billing:
         from app.database import Database
 
         with TemporaryDirectory(prefix='accre-restore-') as directory:
@@ -292,6 +306,22 @@ def _review_snapshot(db):
         FROM payment_reviews r JOIN payments p ON p.id=r.payment_id"""))
 
 
+def _billing_snapshot(db, table):
+    return set(db.execute(f'SELECT a.profile_key, b.* FROM {table} b JOIN accounts a ON a.id=b.account_id'))
+
+
+def _renewal_snapshot(db):
+    return set(db.execute('SELECT a.profile_key, r.* FROM renewal_reviews r JOIN accounts a ON a.id=r.account_id'))
+
+
+def _checkout_restrictions(db):
+    return set(db.execute("SELECT profile_key, capcut_uid FROM accounts WHERE checkout_access_status='RESTRICTED'"))
+
+
+def _auth_preferences(db):
+    return set(db.execute("SELECT profile_key, email, auth_method FROM accounts WHERE auth_method != 'AUTO'"))
+
+
 def _restore_current(database, candidate):
     database.engine.dispose()
     path = database.path.resolve()
@@ -302,9 +332,20 @@ def _restore_current(database, candidate):
         marker = _mode(active)
         if version != SCHEMA_VERSION or marker is None or _mode(incoming) != marker:
             raise WorkflowError('Bản sao cần cùng phạm vi, nguồn dữ liệu và phiên bản schema.')
-        if marker[0] == 'live' and (not _financial_snapshot(active).issubset(_financial_snapshot(incoming)) or
-                                    not _review_snapshot(active).issubset(_review_snapshot(incoming))):
-            raise WorkflowError('Bản sao sẽ làm lùi lịch sử thanh toán Live. Dữ liệu hiện tại được giữ để tránh giao dịch trùng.')
+        lost_billing = any(not _billing_snapshot(active, table).issubset(_billing_snapshot(incoming, table))
+                           for table in BILLING_TABLES)
+        lost_renewal = not _renewal_snapshot(active).issubset(_renewal_snapshot(incoming))
+        lost_finance = (not _financial_snapshot(active).issubset(_financial_snapshot(incoming))
+                        or not _review_snapshot(active).issubset(_review_snapshot(incoming)))
+        if lost_billing or lost_renewal or lost_finance:
+            raise WorkflowError('Bản sao sẽ làm lùi lịch sử thanh toán hoặc bằng chứng gói. Hãy chọn bản sao mới hơn.')
+        active_emergency = active.execute('SELECT emergency FROM settings WHERE id=1').fetchone()
+        incoming_emergency = incoming.execute('SELECT emergency FROM settings WHERE id=1').fetchone()
+        if ((active_emergency == (1,) and incoming_emergency != (1,))
+                or not _checkout_restrictions(active).issubset(_checkout_restrictions(incoming))):
+            raise WorkflowError('Bản sao sẽ gỡ trạng thái dừng khẩn cấp hoặc hạn chế checkout đang áp dụng.')
+        if not _auth_preferences(active).issubset(_auth_preferences(incoming)):
+            raise WorkflowError('Bản sao sẽ làm mất phương thức xác thực đang dùng cho hồ sơ CapCut.')
         safety = backup(path, _new_backup(path, 'before-restore'))
         with connection(path) as target:
             incoming.backup(target)

@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
 from app.core.budget_manager import local_day
-from app.core.quote import PERIODS
+from app.core.quote import PERIODS, inspection_amounts
 from app.core.state_machine import OfferState, State, VERIFIED_CANCELLATION
 from app.ui.common import (RowsModel, cancellation_label, date_text, offer_state, quote_money, status,
                            subscription_label, task_status, time_text)
@@ -81,8 +81,8 @@ def build_rows(accounts, payments, tasks, inspections=None):
                          'Không có ưu đãi' if result.promotion == 'ABSENT' else 'UNKNOWN')
                 subscription = {'FREE': 'Miễn phí', 'PRO': 'Pro', 'STANDARD': 'Standard',
                                 'TEAMS': 'Teams', 'ULTRA': 'Ultra'}.get(result.membership, 'UNKNOWN')
-                observed_price = result.purchase_price if result.purchase_price is not None else result.offer_price
-                price, renewal, currency, checked = observed_price, result.renewal_price, result.currency, result.checked_at
+                _, price, renewal = inspection_amounts(result)
+                currency, checked = result.currency, result.checked_at
                 expires = result.expires_on
                 plan_name = result.plan or 'UNKNOWN'
                 currency_display = result.currency or 'UNKNOWN'

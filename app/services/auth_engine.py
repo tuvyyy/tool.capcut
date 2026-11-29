@@ -54,8 +54,9 @@ LOGIN_CHALLENGE_PROBE = """() => {
     const hasEmailInput = [...document.querySelectorAll('input[name="username"], input[type="email"]')].some(visible);
     const hasOtpInput = (
         [...document.querySelectorAll('input[inputmode="numeric"], input[autocomplete="one-time-code"], input[maxlength="1"], input[maxlength="6"]')].some(visible)
-        || /verification code|enter the code|mã xác minh|two-factor|2-step verification|verify your email/i.test(lower)
+        || /verification code|enter the code|mã xác minh|verify your email/i.test(lower)
     );
+    const hasMfa = /two.factor authentication|two.step verification|multi.factor authentication|xác thực hai bước|xác thực nhiều bước/i.test(lower);
     const hasInvalidCreds = /incorrect password|wrong password|invalid email or password|account or password.*incorrect|sai mật khẩu|mật khẩu không đúng|account does not exist/i.test(lower);
     const hasSecurityBlock = /unusual activity|too many attempts|temporarily locked|protect security|quá nhiều lần thử/i.test(lower);
     return {
@@ -65,6 +66,7 @@ LOGIN_CHALLENGE_PROBE = """() => {
         has_password_input: hasPasswordInput,
         has_email_input: hasEmailInput,
         has_otp: hasOtpInput,
+        has_mfa: hasMfa,
         has_invalid_creds: hasInvalidCreds,
         has_security_block: hasSecurityBlock,
     };
@@ -90,6 +92,7 @@ def detect_session(page, url, timeout_ms, checkpoint=None):
     """Stage 1: Detect whether the isolated profile already holds a valid CapCut session."""
     if checkpoint:
         checkpoint()
+    deadline = monotonic() + timeout_ms / 1000
     try:
         response = page.goto(url, wait_until='domcontentloaded', timeout=timeout_ms)
     except PlaywrightTimeout:
@@ -105,7 +108,6 @@ def detect_session(page, url, timeout_ms, checkpoint=None):
     if origin(page.url) != origin(url):
         return SessionDetectionResult('NEEDS_LOGIN', http_status=http_status, url=page.url, detail='REDIRECTED_ORIGIN')
 
-    deadline = monotonic() + max(1.0, timeout_ms / 1000.0)
     probe = None
     while monotonic() < deadline:
         if checkpoint:
@@ -116,15 +118,26 @@ def detect_session(page, url, timeout_ms, checkpoint=None):
             probe = None
         if probe and (probe.get('verification') or probe.get('has_avatar') or probe.get('has_login_prompt')):
             break
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(max(1, min(200, int((deadline - monotonic()) * 1000))))
 
     if not probe:
         return SessionDetectionResult('NEEDS_LOGIN', http_status=http_status, url=page.url, detail='STATE_NOT_DETECTED')
     if probe.get('verification'):
-        return SessionDetectionResult('VERIFICATION_REQUIRED', http_status=http_status, url=probe.get('url', page.url), detail='CAPTCHA')
+        return SessionDetectionResult('VERIFICATION_REQUIRED', http_status=http_status,
+                                      url=probe.get('url', page.url), detail=probe.get('verification_reason') or 'SECURITY')
     if probe.get('has_avatar'):
         return SessionDetectionResult('VALID', http_status=http_status, url=probe.get('url', page.url))
     return SessionDetectionResult('NEEDS_LOGIN', http_status=http_status, url=probe.get('url', page.url), detail='NOT_AUTHENTICATED')
+
+
+def _login_challenge(probe):
+    if probe.get('has_captcha'):
+        return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA')
+    if probe.get('has_security_block'):
+        return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED')
+    if probe.get('has_otp') or probe.get('has_mfa'):
+        return AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED' if probe.get('has_otp') else 'MFA')
+    return None
 
 
 def authenticate_email_password(page, email, password, timeout_ms, checkpoint=None):
@@ -133,10 +146,20 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
     Stops immediately on CAPTCHA, OTP/MFA, invalid credentials, or access denial.
     Never logs or returns the password.
     """
-    if checkpoint:
-        checkpoint()
+    overall_deadline = monotonic() + timeout_ms / 1000
+    allowed_origin = origin(CAPCUT_LOGIN_URL)
+    unexpected_origin = AuthAttemptResult('VERIFICATION_REQUIRED', 'SECURITY', 'Trang đăng nhập chuyển sang nguồn khác.')
+
+    def budget(maximum):
+        if checkpoint:
+            checkpoint()
+        remaining = overall_deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Hết thời gian đăng nhập CapCut.')
+        return max(1, min(maximum, int(remaining * 1000)))
+
     try:
-        response = page.goto(CAPCUT_LOGIN_URL, wait_until='domcontentloaded', timeout=min(timeout_ms, 20_000))
+        response = page.goto(CAPCUT_LOGIN_URL, wait_until='domcontentloaded', timeout=budget(20_000))
     except PlaywrightTimeout:
         return AuthAttemptResult('TIMEOUT', 'TIMEOUT', 'Hết thời gian mở trang đăng nhập CapCut.')
     except PlaywrightError as error:
@@ -146,109 +169,104 @@ def authenticate_email_password(page, email, password, timeout_ms, checkpoint=No
         return AuthAttemptResult('ACCESS_RESTRICTED', f'HTTP_{response.status}', f'CapCut trả HTTP {response.status}.')
 
     # Wait briefly for login UI or immediate already-signed-in redirect
-    deadline = monotonic() + min(12.0, max(3.0, timeout_ms / 1000.0))
+    deadline = min(overall_deadline, monotonic() + 12)
     while monotonic() < deadline:
-        if checkpoint:
-            checkpoint()
+        budget(250)
+        if origin(page.url) != allowed_origin:
+            return unexpected_origin
         try:
             probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
         except PlaywrightError:
             probe = {}
+        challenge = _login_challenge(probe)
+        if challenge:
+            return challenge
         if probe.get('has_avatar'):
             return AuthAttemptResult('AUTHENTICATED', 'ALREADY_VALID')
-        if probe.get('has_captcha'):
-            return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA.')
-        if probe.get('has_security_block'):
-            return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut tạm giới hạn đăng nhập để bảo vệ tài khoản.')
         if probe.get('has_email_input'):
             break
         try:
             entry = page.get_by_text('Continue with email', exact=False).first
             if entry.count() > 0 and entry.is_visible():
-                entry.click(timeout=3_000)
-                page.wait_for_timeout(400)
+                entry.click(timeout=budget(3_000))
                 break
         except PlaywrightError:
             pass
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(budget(250))
 
     # Enter email
-    if checkpoint:
-        checkpoint()
     try:
         email_input = page.locator('input[name="username"], input[type="email"]').first
-        email_input.wait_for(state='visible', timeout=min(8_000, timeout_ms))
-        email_input.fill(email)
+        email_input.wait_for(state='visible', timeout=budget(8_000))
+        if origin(page.url) != allowed_origin:
+            return unexpected_origin
+        email_input.fill(email, timeout=budget(4_000))
         continue_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
         if continue_btn.count() > 0 and continue_btn.is_visible():
-            continue_btn.click(timeout=4_000)
+            continue_btn.click(timeout=budget(4_000))
         else:
-            email_input.press('Enter')
+            email_input.press('Enter', timeout=budget(4_000))
     except (PlaywrightTimeout, PlaywrightError):
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thấy biểu mẫu nhập email đăng nhập của CapCut.')
 
     # Wait for password input, OTP/MFA challenge, CAPTCHA, or error
-    step_deadline = monotonic() + min(12.0, max(4.0, timeout_ms / 1000.0))
+    step_deadline = min(overall_deadline, monotonic() + 12)
     saw_password = False
     while monotonic() < step_deadline:
-        if checkpoint:
-            checkpoint()
+        budget(250)
+        if origin(page.url) != allowed_origin:
+            return unexpected_origin
         try:
             probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
         except PlaywrightError:
             probe = {}
+        challenge = _login_challenge(probe)
+        if challenge:
+            return challenge
         if probe.get('has_avatar'):
-            return AuthAttemptResult('AUTHENTICATED', 'OK')
-        if probe.get('has_captcha'):
-            return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA.')
-        if probe.get('has_security_block'):
-            return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut yêu cầu bảo vệ bảo mật tài khoản.')
-        if probe.get('has_otp') and not probe.get('has_password_input'):
-            return AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', 'CapCut yêu cầu mã xác minh email/OTP.')
+            return AuthAttemptResult('AUTHENTICATED', 'ALREADY_VALID')
         if probe.get('has_invalid_creds'):
             return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Tài khoản hoặc thông tin đăng nhập không hợp lệ.')
         if probe.get('has_password_input'):
             saw_password = True
             break
-        page.wait_for_timeout(250)
+        page.wait_for_timeout(budget(250))
 
     if not saw_password:
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'CapCut không hiển thị ô nhập mật khẩu cho tài khoản này (có thể dùng Google OAuth hoặc OTP).')
 
     # Fill password from OS vault (never logged)
-    if checkpoint:
-        checkpoint()
     try:
+        if origin(page.url) != allowed_origin:
+            return unexpected_origin
         pwd_input = page.locator('input[type="password"]').first
-        pwd_input.fill(password)
+        pwd_input.fill(password, timeout=budget(4_000))
         submit_btn = page.locator('button.lv-btn-primary, button[type="submit"]').first
         if submit_btn.count() > 0 and submit_btn.is_visible():
-            submit_btn.click(timeout=4_000)
+            submit_btn.click(timeout=budget(4_000))
         else:
-            pwd_input.press('Enter')
+            pwd_input.press('Enter', timeout=budget(4_000))
     except (PlaywrightTimeout, PlaywrightError):
         return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Không thể gửi biểu mẫu mật khẩu.')
 
     # Wait for workspace or challenge
-    finish_deadline = monotonic() + min(18.0, max(5.0, timeout_ms / 1000.0))
+    finish_deadline = min(overall_deadline, monotonic() + 18)
     while monotonic() < finish_deadline:
-        if checkpoint:
-            checkpoint()
+        budget(300)
+        if origin(page.url) != allowed_origin:
+            return unexpected_origin
         try:
             probe = page.evaluate(LOGIN_CHALLENGE_PROBE)
         except PlaywrightError:
             probe = {}
+        challenge = _login_challenge(probe)
+        if challenge:
+            return challenge
         if probe.get('has_avatar'):
             return AuthAttemptResult('AUTHENTICATED', 'OK')
-        if probe.get('has_captcha'):
-            return AuthAttemptResult('VERIFICATION_REQUIRED', 'CAPTCHA', 'CapCut yêu cầu CAPTCHA sau khi đăng nhập.')
-        if probe.get('has_otp'):
-            return AuthAttemptResult('MFA_REQUIRED', 'OTP_REQUIRED', 'CapCut yêu cầu mã xác minh/MFA sau khi đăng nhập.')
-        if probe.get('has_security_block'):
-            return AuthAttemptResult('ACCESS_RESTRICTED', 'ACCESS_DENIED', 'CapCut tạm chặn đăng nhập vì lý do bảo mật.')
         if probe.get('has_invalid_creds'):
             return AuthAttemptResult('AUTH_FAILED', 'INVALID_CREDENTIALS', 'Mật khẩu không đúng.')
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(budget(300))
 
     return AuthAttemptResult('AUTH_FAILED', 'NEEDS_LOGIN', 'Chưa xác nhận được trạng thái đăng nhập thành công.')
 
@@ -261,11 +279,11 @@ def authenticate_owner_interactive(context, page, url, token, *, wait_budget_sec
     """
     token.checkpoint()
     try:
-        page.goto(CAPCUT_LOGIN_URL, wait_until='domcontentloaded', timeout=min(20_000, max(5_000, int(token.remaining() * 1000))))
+        page.goto(CAPCUT_LOGIN_URL, wait_until='domcontentloaded', timeout=min(20_000, max(1, int(token.remaining() * 1000))))
     except PlaywrightError:
         # Fallback to workspace URL if login route redirected or errored
         try:
-            page.goto(url, wait_until='domcontentloaded', timeout=min(20_000, max(5_000, int(token.remaining() * 1000))))
+            page.goto(url, wait_until='domcontentloaded', timeout=min(20_000, max(1, int(token.remaining() * 1000))))
         except PlaywrightError as error:
             return None, AuthAttemptResult('ERROR', 'NAVIGATION_FAILED', type(error).__name__)
 
@@ -290,7 +308,8 @@ def authenticate_owner_interactive(context, page, url, token, *, wait_budget_sec
             try:
                 if not candidate.url.startswith('https://www.capcut.com/'):
                     continue
-                if candidate.evaluate(CAPCUT_STATE_PROBE).get('has_avatar'):
+                state = candidate.evaluate(CAPCUT_STATE_PROBE)
+                if state.get('has_avatar') and not state.get('verification'):
                     return candidate, AuthAttemptResult('AUTHENTICATED', 'OWNER_SIGNED_IN')
             except PlaywrightError:
                 continue
@@ -302,8 +321,6 @@ def authenticate_owner_interactive(context, page, url, token, *, wait_budget_sec
 def persist_session(context, profile_dir, token=None, *, tolerate_closed=False):
     """Stage 3: Flush cookies/storage cleanly by closing persistent context and verify files on disk."""
     started = monotonic()
-    if token:
-        token.report('BROWSER_CLOSED', outcome='FLUSHING_SESSION')
     try:
         context.close()
     except PlaywrightError as error:
@@ -365,11 +382,12 @@ class AuthenticationEngine:
                     raise
 
         # Stage 2: Missing or expired session -> select legitimate owner-configured auth method
-        password = self.vault.load_password(account.profile_key, expected_email=account.email)
-        can_auto_email = bool(password) and auth_method in {'AUTO', 'EMAIL_PASSWORD'}
+        password = None
+        if not interactive_allowed and auth_method in {'AUTO', 'EMAIL_PASSWORD'}:
+            password = self.vault.load_password(account.profile_key, expected_email=account.email)
         use_interactive = interactive_allowed or auth_method == 'OWNER_INTERACTIVE'
 
-        if can_auto_email and not interactive_allowed:
+        if password:
             token.report('AUTH_STARTED', outcome='EMAIL_PASSWORD')
             self._run_headless_email_auth(account, password, token, profile_dir, executable)
             # Clear secret reference immediately before inspection handoff
@@ -402,14 +420,14 @@ class AuthenticationEngine:
                 executable_path=str(executable),
                 headless=True,
                 chromium_sandbox=True,
-                timeout=min(20_000, max(5_000, int(token.remaining() * 1000))),
+                timeout=min(20_000, max(1, int(token.remaining() * 1000))),
                 viewport={'width': 1440, 'height': 900},
             )
             try:
                 page = context.pages[0] if context.pages else context.new_page()
                 outcome = authenticate_email_password(
                     page, account.email, password,
-                    max(5_000, int(token.remaining() * 1000)),
+                    max(1, int(token.remaining() * 1000)),
                     checkpoint=token.checkpoint,
                 )
             finally:
@@ -417,14 +435,16 @@ class AuthenticationEngine:
                 persist_session(context, profile_dir, token=token, tolerate_closed=True)
 
         if outcome.outcome == 'AUTHENTICATED':
-            token.report('AUTH_COMPLETED', outcome='OK', session_state='SESSION_VALID')
+            result = 'SESSION_REUSED' if outcome.reason == 'ALREADY_VALID' else 'CREDENTIAL_SUBMITTED'
+            token.report('AUTH_COMPLETED', outcome=result)
             return
         if outcome.outcome == 'MFA_REQUIRED':
             token.report('AUTH_COMPLETED', outcome='MFA_REQUIRED', session_state='VERIFICATION_REQUIRED')
             raise VerificationRequired('OTP_REQUIRED' if outcome.reason == 'OTP_REQUIRED' else 'MFA')
         if outcome.outcome == 'VERIFICATION_REQUIRED':
-            token.report('AUTH_COMPLETED', outcome='CAPTCHA', session_state='VERIFICATION_REQUIRED')
-            raise VerificationRequired('CAPTCHA')
+            reason = outcome.reason if outcome.reason in {'CAPTCHA', 'SECURITY'} else 'SECURITY'
+            token.report('AUTH_COMPLETED', outcome=reason, session_state='VERIFICATION_REQUIRED')
+            raise VerificationRequired(reason)
         if outcome.outcome == 'ACCESS_RESTRICTED':
             token.report('AUTH_COMPLETED', outcome='ACCESS_RESTRICTED', session_state='ACCESS_RESTRICTED')
             reason = outcome.reason if outcome.reason in VerificationRequired.MESSAGES else 'ACCESS_DENIED'
@@ -445,13 +465,13 @@ class AuthenticationEngine:
                 executable_path=str(executable),
                 headless=False,
                 chromium_sandbox=True,
-                timeout=min(20_000, max(5_000, int(token.remaining() * 1000))),
+                timeout=min(20_000, max(1, int(token.remaining() * 1000))),
                 viewport={'width': 1440, 'height': 900},
             )
-            token.report('BROWSER_STARTED', outcome='OK', session_state='PROFILE_CREATED')
             authenticated_page = None
             outcome = AuthAttemptResult('CANCELLED', 'NEEDS_LOGIN')
             try:
+                token.report('BROWSER_STARTED', outcome='OK', session_state='PROFILE_CREATED')
                 page = context.pages[0] if context.pages else context.new_page()
                 authenticated_page, outcome = authenticate_owner_interactive(context, page, self.url, token)
                 if authenticated_page is not None and validator is not None:
@@ -460,7 +480,7 @@ class AuthenticationEngine:
                         authenticated_page,
                         self.url,
                         account.email,
-                        min(20_000, max(5_000, int(token.remaining() * 1000))),
+                        min(20_000, max(1, int(token.remaining() * 1000))),
                         InspectionProgress(empty_steps(), token),
                         read_uid=True,
                         expected_uid=getattr(account, 'capcut_uid', '') or '',

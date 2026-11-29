@@ -11,6 +11,7 @@ from PySide6.QtCore import QLockFile
 from app.core.budget_manager import BUDGET_LOCK, local_day
 from app.core.state_machine import OfferState, Platform, State, WorkflowError
 from app.database.storage import V3_COLUMNS, backup, connection, open_scopes, restore
+from app.models import Account, utc_now
 from app.providers.base_provider import Offer
 from app.providers.mock_provider import MockPaymentProvider
 from app.services.workspace import Workspace
@@ -97,8 +98,12 @@ class V3WorkflowTests(unittest.TestCase):
         self.sim.apply_offer(identifier, self.offer)
         self.sim.mock_payment(self.sim.enqueue(identifier), True, MockPaymentProvider())
         self.sim.subscription(identifier, State.PRO_VERIFIED, activated=self.today, expires=self.today + timedelta(days=8))
-        self.sim.subscription(identifier, State.CANCEL_PENDING)
-        self.sim.subscription(identifier, State.CANCEL_VERIFIED, 'Bằng chứng cũ đã che')
+        # Legacy v2 kept cancellation evidence on the account, before renewal_reviews existed.
+        with self.sim.db.write() as session:
+            account = session.get(Account, identifier)
+            account.state, account.cancel_evidence = State.CANCEL_VERIFIED, 'Bằng chứng cũ đã che'
+            account.cancel_verified_at = account.renewal_checked_at = utc_now()
+            account.renewal_status = 'OFF'
         snapshot = backup(self.sim.db.path, self.root / 'v2-copy.sqlite3')
         with connection(snapshot) as db, db:
             db.execute('DROP TABLE renewal_reviews')
