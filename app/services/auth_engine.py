@@ -341,6 +341,9 @@ def authenticate_owner_interactive(context, page, url, token, *, wait_budget_sec
                 if not candidate.url.startswith('https://www.capcut.com/'):
                     continue
                 state = candidate.evaluate(CAPCUT_STATE_PROBE)
+                if not state.get('verification') and not state.get('has_avatar') and 'enter_from=login' in candidate.url.lower():
+                    candidate.goto(url, wait_until='domcontentloaded', timeout=max(1, min(10_000, int(token.remaining() * 1000))))
+                    state = candidate.evaluate(CAPCUT_STATE_PROBE)
                 if state.get('has_avatar') and not state.get('verification'):
                     return candidate, AuthAttemptResult('AUTHENTICATED', 'OWNER_SIGNED_IN')
             except PlaywrightError:
@@ -519,18 +522,21 @@ class AuthenticationEngine:
                 authenticated_page, outcome = authenticate_owner_interactive(context, page, self.url, token)
                 if authenticated_page is not None and validator is not None:
                     # Stage 4: Pre-verify identity in the visible session before closing
-                    raw = self._ui_reader(
-                        authenticated_page,
-                        self.url,
-                        account.email,
-                        min(20_000, max(1, int(token.remaining() * 1000))),
-                        InspectionProgress(empty_steps(), token),
-                        read_uid=True,
-                        expected_uid=getattr(account, 'capcut_uid', '') or '',
-                        checkpoint=token.checkpoint,
-                        remaining_ms=lambda: int(token.remaining() * 1000),
-                    )
-                    validator(account, raw)
+                    try:
+                        raw = self._ui_reader(
+                            authenticated_page, self.url, account.email,
+                            min(20_000, max(1, int(token.remaining() * 1000))),
+                            InspectionProgress(empty_steps(), token), read_uid=True,
+                            expected_uid=getattr(account, 'capcut_uid', '') or '',
+                            checkpoint=token.checkpoint, remaining_ms=lambda: int(token.remaining() * 1000),
+                        )
+                    except PlaywrightError:
+                        if not authenticated_page.is_closed():
+                            raise
+                    else:
+                        if not (authenticated_page.is_closed() and raw.get('status') in {
+                                'IDENTITY_NOT_VISIBLE', 'DOM_READ_FAILED', 'NAVIGATION_FAILED'}):
+                            validator(account, raw)
             finally:
                 token.failure_stage = token.stage
                 # Stage 3: Tolerate owner-closed window without throwing BROWSER_CLOSE_FAILED

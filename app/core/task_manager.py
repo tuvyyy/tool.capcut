@@ -218,6 +218,10 @@ class TaskManager(QObject):
                     acct = workspace.account(account)
                     if getattr(acct, 'auth_method', 'AUTO') == 'OWNER_INTERACTIVE':
                         effective_timeout = max(timeout, 120)
+                    elif (getattr(acct, 'session_state', '') != 'SESSION_VALID'
+                          and getattr(self.inspector, 'vault', None) is not None
+                          and self.inspector.vault.has_credential(acct.profile_key, expected_email=acct.email)):
+                        effective_timeout = max(timeout, 60)
                 except WorkflowError:
                     pass
             token = CancellationToken(self.stopped, effective_timeout, progress)

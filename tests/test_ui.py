@@ -22,6 +22,7 @@ from app.providers.inspection_provider import AccountInspection
 from app.services.browser import ACCOUNT_URL, SUBSCRIPTIONS
 from app.services.payment_reconciliation import PaymentReconciliation
 from app.services.subscription_engine import SubscriptionEngine
+from app.services.credential_vault import MemoryCredentialVault
 from app.services.tasks import TaskStore
 from app.services.workspace import Workspace
 from app.ui.account_table import SESSION_COLUMN
@@ -67,6 +68,9 @@ class DesktopTests(QtTestCase):
         settings.setValue('onboarded', True)
         settings.setValue('simulation_v3', False)
         self.window = MainWindow(self.workspaces, self.root)
+        vault = MemoryCredentialVault()
+        self.window.tasks.inspector.vault = vault
+        self.window.tasks.inspector.auth_engine.vault = vault
         self.addCleanup(self.close)
         self.window.show()
         self.assertTrue(until(lambda: self.window.read_job is None))
@@ -157,9 +161,17 @@ class DesktopTests(QtTestCase):
         self.assertNotIn('hidden', self.capture(export))
 
     def test_accounts_add_edit_archive_restore_and_session_fields(self):
-        self.modal(self.window.actions['add'].click,
-                   lambda dialog: self.control(dialog, 0).setText('edit@example.org'))
+        def fill_add(dialog):
+            self.control(dialog, 0).setText('edit@example.org')
+            self.control(dialog, 1).setText('test-vault-secret')
+            for box in dialog.findChildren(QCheckBox):
+                box.setChecked(False)
+
+        self.modal(self.window.actions['add'].click, fill_add)
         self.assertTrue(until(lambda: self.window.table.proxy.rowCount() == 1))
+        created = self.workspaces[False].account_by_email('edit@example.org')
+        self.assertEqual(created.auth_method, 'EMAIL_PASSWORD')
+        self.assertTrue(self.window.tasks.inspector.vault.has_credential(created.profile_key, 'edit@example.org'))
         self.window.table.selectRow(0)
         self.modal(self.window.actions['edit'].click, lambda dialog: self.control(dialog, 1).setText('SKU'))
         self.assertTrue(until(lambda: self.window.table.selected()[0].account.tags == 'SKU'))
