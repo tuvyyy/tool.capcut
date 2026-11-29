@@ -86,16 +86,19 @@ class InspectionBatchTests(QtTestCase):
             accounts = {a.email.split('@')[0]: a for a in workspace.accounts(False)}
             origin = f'http://127.0.0.1:{server.server_port}'
             server.requests = Counter()
-            offer = dict(email=accounts['one'].email, membership='PRO', plan='Pro fixture', promotion='FOUND',
+            offer = dict(email=accounts['one'].email, observed_identity=accounts['one'].email,
+                         membership='PRO', plan='Pro fixture', promotion='FOUND',
                          platform='CapCut Web / PC', source='Isolated fixture', currency='VND', period='MONTHLY',
                          original_price=190000, offer_price=69000, renewal_price=190000, renewal_status='ON')
             server.accounts = {
                 'one': offer,
-                'retry': dict(offer, email=accounts['retry'].email, membership='FREE', plan='Free fixture', promotion='ABSENT',
+                'retry': dict(offer, email=accounts['retry'].email, observed_identity=accounts['retry'].email,
+                              membership='FREE', plan='Free fixture', promotion='ABSENT',
                               currency=None, period=None, original_price=None, offer_price=None, renewal_price=None,
                               renewal_status='UNKNOWN'),
                 'needs': {'verification': 'MFA'},
-                'broken': dict(offer, email=accounts['broken'].email, renewal_price=None),
+                'broken': dict(offer, email=accounts['broken'].email, observed_identity=accounts['broken'].email,
+                               renewal_price=None),
             }
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()

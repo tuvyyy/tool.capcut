@@ -18,6 +18,7 @@ from app.ui.payments import RECEIPT_LABELS, import_structured_receipt, prepare_s
 from app.ui.subscriptions import (CANCELLATION_LABELS, RENEWAL_LABELS, SUBSCRIPTION_LABELS, TIMING_LABELS,
                                   observe_platform_subscription, read_live_subscription, review_renewal,
                                   subscription_actions)
+from tools.background_account_checker import CAPCUT_SETTINGS_URL
 
 
 STATISTICS = OrderedDict([
@@ -282,7 +283,17 @@ class Drawer(QScrollArea):
                 layout.addWidget(label(
                     f'Dữ liệu cũ từ {time_text(read.checked_at, True)} · {getattr(read, "latest_attempt_detail", "")}',
                     'warning', True))
-            if read.checkout_reason:
+            if read.checkout_reason == 'IDENTITY_NOT_VERIFIED_FOR_CHECKOUT':
+                layout.addWidget(label(
+                    'AccRe chưa mở checkout vì thiếu email đầy đủ đã đối chiếu hoặc UID CapCut.',
+                    'warning', True))
+                if not item.is_stale and account.checkout_access_status != 'RESTRICTED' and not account.archived:
+                    layout.addWidget(button('Mở cài đặt tài khoản CapCut', lambda: window.run(
+                        lambda: window.navigate_browser(account, CAPCUT_SETTINGS_URL, interactive=True))))
+                    layout.addWidget(label(
+                        'Kiểm tra email đăng nhập trong Settings. Nếu Web che email, xem Manage Account trên ứng dụng CapCut. '
+                        'Lượt đọc checkout vẫn cần bằng chứng đầy đủ trong phiên Web.', 'muted', True))
+            elif read.checkout_reason:
                 layout.addWidget(label(read.checkout_reason, 'warning', True))
             if read.identity_level == 'MASKED_EMAIL':
                 layout.addWidget(label(
@@ -295,7 +306,8 @@ class Drawer(QScrollArea):
             identity_text = ' · '.join(bit for bit in (
                 read.observed_identity,
                 read.observed_name,
-                f'UID {read.account_uid}' if read.account_uid else '',
+                ('UID đã liên kết' if read.account_uid == account.capcut_uid else 'UID quan sát được')
+                + f' {read.account_uid}' if read.account_uid else '',
             ) if bit) or 'UNKNOWN'
             self._add_kv_form(read_box, [
                 ('Trạng thái phiên', status(read.session_status)),

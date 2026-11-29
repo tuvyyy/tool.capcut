@@ -38,6 +38,7 @@ LABELS = {
     "teams": "TEAMS", "capcut teams": "TEAMS",
 }
 CURRENCY_SYMBOLS = {"₫": "VND", "$": "USD", "€": "EUR", "£": "GBP", "¥": "JPY"}
+EMAIL_MASK = re.compile(r"[*•●…]+|\.{3,}")
 SNAPSHOT = """({selectors, url}, waitForData) => {
     if (location.origin !== new URL(url).origin) return {unexpected_origin: true};
     const visible = element => element.checkVisibility({
@@ -293,15 +294,15 @@ def evaluate_identity(observed, expected):
     """Compare observed DOM identity against expected identity, distinguishing exact vs masked email."""
     if not observed or not expected:
         return False, "MISSING"
-    if matches_identity(observed, expected):
+    masked = "@" in observed and bool(EMAIL_MASK.search(observed.rsplit("@", 1)[0]))
+    if not masked and matches_identity(observed, expected):
         return True, "EXACT"
-    if "@" in observed and "@" in expected:
+    if masked and "@" in expected:
         obs_local, obs_domain = observed.strip().casefold().rsplit("@", 1)
         exp_local, exp_domain = expected.strip().casefold().rsplit("@", 1)
-        if obs_domain == exp_domain and re.search(r"[*•●…]", obs_local):
-            parts = [re.escape(part) for part in re.split(r"[*•●…]+", obs_local)]
-            pattern = "^" + ".+".join(parts) + "$"
-            if len(exp_local) >= sum(len(part) for part in re.split(r"[*•●…]+", obs_local)) and re.match(pattern, exp_local):
+        if obs_domain == exp_domain:
+            parts = [re.escape(part) for part in EMAIL_MASK.split(obs_local)]
+            if re.fullmatch(".+".join(parts), exp_local):
                 return True, "MASKED_EMAIL"
     return False, "MISMATCH"
 
@@ -328,32 +329,43 @@ def parse_renewal_price(helper_text):
 
 CAPCUT_UID_SNAPSHOT = """() => {
     const text = document.body?.innerText || '';
-    const match = text.match(/User\\s*ID\\s*\\n\\s*([0-9]{6,30})/i);
-    return match ? match[1].trim() : null;
+    const matches = [...text.matchAll(/^\\s*(?:User ID|ID người dùng)\\s*\\n[ \\t]*([0-9]{6,30})[ \\t]*$/gim)];
+    return matches.length === 1 ? matches[0][1] : null;
 }"""
+CAPCUT_SETTINGS_IDENTITY_LABELS = {
+    'email': 'email', 'email address': 'email', 'login email': 'email',
+    'địa chỉ email': 'email', 'email đăng nhập': 'email',
+}
 
 
-def read_capcut_account_uid(page, timeout_ms, checkpoint=None):
-    """Best-effort read-only extraction of stable CapCut User ID from Settings DOM."""
+def read_capcut_settings_identity(page, timeout_ms, checkpoint=None):
+    """Read only the visible account fields on the official Settings page."""
     if timeout_ms < 2_500:
-        return None
+        return {}
     if checkpoint:
         checkpoint()
     deadline = monotonic() + timeout_ms / 1000
     try:
         response = page.goto(CAPCUT_SETTINGS_URL, wait_until="domcontentloaded", timeout=min(timeout_ms, 4_500))
-        if not response or response.status >= 400 or origin(page.url) != origin(CAPCUT_SETTINGS_URL):
-            return None
-        if checkpoint:
-            checkpoint()
-        uid = page.wait_for_function(
-            f"() => ({CAPCUT_UID_SNAPSHOT})() || false",
-            timeout=max(1, min(5_000, int((deadline - monotonic()) * 1000))),
-            polling=200,
-        ).json_value()
-        return str(uid).strip() if uid else None
+        if not response or origin(page.url) != origin(CAPCUT_SETTINGS_URL):
+            return {}
+        if response.status in (403, 429):
+            return {"http_status": response.status}
+        if response.status != 200 or urlsplit(page.url).path.rstrip("/") != "/settings":
+            return {}
+        snapshot = _wait_cancellable(page, f"""() => {{
+            if (location.origin !== new URL({json.dumps(CAPCUT_SETTINGS_URL)}).origin ||
+                !['/settings', '/settings/'].includes(location.pathname)) return false;
+            const verification = ({CAPCUT_STATE_PROBE})().verification_reason;
+            if (verification) return {{verification}};
+            const uid = ({CAPCUT_UID_SNAPSHOT})();
+            if (!uid) return false;
+            const settings = ({LABELED_FIELDS})(document.body, {json.dumps(CAPCUT_SETTINGS_IDENTITY_LABELS)});
+            return {{uid, email: settings.email || null}};
+        }}""", max(1, min(5_000, int((deadline - monotonic()) * 1000))), checkpoint)
+        return snapshot
     except (TimeoutError, Error):
-        return None
+        return {}
 
 
 def _wait_cancellable(page, expression, timeout_ms, checkpoint=None, polling_ms=150):
@@ -523,27 +535,32 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
     display_name = menu.get("display_name")
     matched, match_type = evaluate_identity(observed_email, expected_identity)
     details["display_name"] = display_name
-    details["identity_match_type"] = match_type
-    details["exact_email_exposed"] = match_type == "EXACT"
-    if not observed_email:
-        steps["IDENTITY_VERIFIED"] = "FAILED"
-        return result("IDENTITY_NOT_VISIBLE", authenticated=True, failed_step="IDENTITY_VERIFIED", steps=steps, **details)
-    if not matched:
+    if observed_email and not matched:
         steps["IDENTITY_VERIFIED"] = "FAILED"
         return result(
             "IDENTITY_MISMATCH",
             authenticated=True,
             observed_identity=observed_email,
+            identity_match_type=match_type,
             failed_step="IDENTITY_VERIFIED",
             steps=steps,
             **details,
         )
-    if read_uid or inspect_checkout:
-        uid_page = page.context.new_page()
+    if read_uid or inspect_checkout or expected_uid or (not observed_email and allowed_origin == origin(CAPCUT_SETTINGS_URL)):
+        identity_page = page.context.new_page()
         try:
-            uid = read_capcut_account_uid(uid_page, budget(8_000), checkpoint=checkpoint)
+            settings = read_capcut_settings_identity(identity_page, budget(8_000), checkpoint=checkpoint)
         finally:
-            uid_page.close()
+            identity_page.close()
+        if settings.get("verification"):
+            steps["IDENTITY_VERIFIED"] = "BLOCKED"
+            return result("VERIFICATION_REQUIRED", authenticated=True, failed_step="IDENTITY_VERIFIED",
+                          verification_reason=settings["verification"], steps=steps, **details)
+        if settings.get("http_status"):
+            steps["IDENTITY_VERIFIED"] = "BLOCKED"
+            return result("ACCESS_DENIED", authenticated=True, failed_step="IDENTITY_VERIFIED", steps=steps,
+                          **(details | {"http_status": settings["http_status"]}))
+        uid = settings.get("uid")
         if uid:
             details["account_uid"] = uid
         if expected_uid and uid != expected_uid:
@@ -551,6 +568,21 @@ def read_capcut_account_ui(page, url, expected_identity, timeout_ms, steps, *, c
             return result("IDENTITY_MISMATCH" if uid else "IDENTITY_NOT_VISIBLE", authenticated=True,
                           failed_step="IDENTITY_VERIFIED", error_message="UID_MISMATCH" if uid else "UID_NOT_VISIBLE",
                           steps=steps, **details)
+        settings_email = settings.get("email")
+        if uid and settings_email and allowed_origin == origin(CAPCUT_SETTINGS_URL):
+            settings_matches, settings_type = evaluate_identity(settings_email, expected_identity)
+            if not settings_matches:
+                steps["IDENTITY_VERIFIED"] = "FAILED"
+                return result("IDENTITY_MISMATCH", authenticated=True, failed_step="IDENTITY_VERIFIED",
+                              steps=steps, **details)
+            if settings_type == "EXACT" or not observed_email:
+                observed_email, match_type = settings_email, settings_type
+                details["identity_source"] = "CAPCUT_SETTINGS"
+    if not observed_email:
+        steps["IDENTITY_VERIFIED"] = "FAILED"
+        return result("IDENTITY_NOT_VISIBLE", authenticated=True, failed_step="IDENTITY_VERIFIED", steps=steps, **details)
+    details["identity_match_type"] = match_type
+    details["exact_email_exposed"] = match_type == "EXACT"
     steps["IDENTITY_VERIFIED"] = "OK"
 
     exact_billing_identity = match_type == 'EXACT' and bool(details.get('account_uid'))

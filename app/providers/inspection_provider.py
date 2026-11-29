@@ -104,9 +104,10 @@ class AccountInspection:
         if self.identity_level == 'EXACT':
             if email != expected:
                 raise VerificationRequired('SECURITY')
-            observed_identity = self.observed_identity or email
-            if normalize_email(observed_identity) != expected:
+            observed_identity = str(self.observed_identity or '').strip()
+            if evaluate_identity(observed_identity, expected) != (True, 'EXACT'):
                 raise VerificationRequired('SECURITY')
+            observed_identity = expected
         elif self.identity_level == 'MASKED_EMAIL':
             if email != expected:
                 raise VerificationRequired('SECURITY')

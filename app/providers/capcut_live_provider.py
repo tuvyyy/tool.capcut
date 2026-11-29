@@ -229,6 +229,8 @@ def map_checker_output(account, raw):
             checkout_status, price_scope, source = 'PASS', 'CHECKOUT_FINAL', CHECKOUT_SOURCE_LABEL
             purchase_int, renewal_price, currency, period = quote.total, quote.renewal, quote.currency, quote.period
             original_price = offer_price = None
+    if raw.get('identity_source') == 'CAPCUT_SETTINGS' and identity_level == 'EXACT':
+        source += ' · Email đầy đủ từ Settings CapCut'
 
     inspection = AccountInspection(
         email=account.email,

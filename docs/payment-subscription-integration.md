@@ -132,3 +132,23 @@ Các nguồn được dùng để đối chiếu thiết kế. Bản tích hợp
 - `build.bat -InstallRoot C:/toolcapcut` chạy `--smoke-test` và `--browser-smoke` thành công trên bản ứng viên và trên `C:\toolcapcut\dist\AccRe-CapCut-Manager-V4.3.exe`. SHA-256 bản cài là `A06C0AA43CAE5823EC0A9FF7204BE931F5C55B4B42223184300A8CFF6E3B8464`.
 - Bản rollback là `data/release-backups/AccRe-CapCut-Manager-V4.3-20261129-195658-3f33ee56.exe`. SHA-256 `8D4FD31DA86B154F7B876232B4CE79C52668A9C715E6A2E9DA6ACCAF9D9E2CBC` khớp bản cài trước. Mã SQLite từ EXE rollback đọc được bản sao Live và Simulation đã cập nhật mà không thay đổi hash.
 - Cả hai database giữ schema v12, hai bảng billing và toàn bộ bản ghi đã có. Migration chỉ thêm `account_inspections.checkout_details`. Sau khi kiểm tra trên bản sao, AccRe sao lưu từng database trước khi cập nhật dữ liệu chính. So sánh sau migration xác nhận dữ liệu cũ và `workspace.ini` được giữ nguyên. Các bản sao lưu nằm dưới thư mục dữ liệu ứng dụng tại `backups/before-live-checkout-columns-20261129-195725-58c96e4c.sqlite3` và `backups/before-live-checkout-columns-20261129-195725-b79a2e4a.sqlite3`.
+
+## Bằng chứng danh tính từ CapCut
+
+| Dữ liệu | Điều kiện sử dụng |
+| --- | --- |
+| Phiên trình duyệt hợp lệ | Cho phép kiểm tra giao diện tài khoản. Email từ cấu hình đăng nhập và Credential Vault là đầu vào của xác thực. |
+| `MASKED_EMAIL` | Email hiển thị tương thích với tài khoản cấu hình. Giữ mức chỉ đọc, kể cả khi thấy UID hoặc UID đã liên kết khớp. |
+| `EXACT` | AccRe đã đọc email đầy đủ khớp cấu hình từ menu tài khoản hoặc từ trường có nhãn hiển thị trong CapCut Web Settings. Giá trị email cấu hình không được điền thay trường quan sát bị thiếu. |
+| UID đã liên kết | Khi đọc được `EXACT` và UID trong cùng phiên, AccRe có thể lưu UID vào hồ sơ chưa liên kết. UID khác với hồ sơ đã liên kết sẽ dừng bước kiểm tra. |
+| Quyền giao dịch | Bước đọc checkout còn cần UID hiện hành. Bước giữ ngân sách vẫn kiểm tra UID đã liên kết, báo giá mới, phê duyệt của chủ tài khoản và các điều kiện giao dịch hiện có. |
+
+Khi có `IDENTITY_NOT_VERIFIED_FOR_CHECKOUT`, **Chi tiết tài khoản** giải thích cổng xác minh của AccRe và cho mở **Cài đặt tài khoản CapCut** bằng hồ sơ riêng của tài khoản. CapCut hướng dẫn xem phương thức đăng nhập trong **Settings** trên Web hoặc **Manage Account** trên Mobile. Nếu Web chỉ hiện email che, chủ tài khoản có thể dùng ứng dụng CapCut để kiểm tra email gắn với tài khoản. Kiểm tra trên thiết bị của chủ tài khoản không tự nâng kết quả Web lên `EXACT`. [Phương thức đăng nhập](https://www.capcut.com/help/login-method-and-password) · [UID và DID](https://www.capcut.com/help/uid-and-did-in-capcut)
+
+CapCut cũng cung cấp công cụ tải dữ liệu cá nhân. Tài liệu chưa cam kết nội dung xuất có đủ email đầy đủ và UID để xác minh phiên Web hiện hành. [CapCut Trust Center](https://www.capcut.com/trust/privacy)
+
+### Nghiệm thu trên phiên đã lưu
+
+- ID 2. Settings trả HTTP 200, hiển thị UID và chưa thấy email đầy đủ. Background Checker lưu kết quả `MASKED_EMAIL`, `FREE` và `MODAL_DISPLAY` vào bản sao SQLite. Checkout dừng ở cổng danh tính nội bộ trước khi mở trang. Trạng thái truy cập checkout của tài khoản vẫn là `UNKNOWN`.
+- ID 4. Settings trả HTTP 200 và hiển thị UID. Background Checker đọc nhãn Pro và lưu `SubscriptionObservation` từ CapCut Web vào bản sao SQLite. Ngày hết hạn, ngày gia hạn, nền tảng mua, trạng thái tự gia hạn và hủy chưa có bằng chứng từ bề mặt đã đọc. Các trường này giữ trạng thái chưa xác định.
+- Chưa kiểm chứng Live biên nhận hoặc hủy từ nguồn mua trong các phiên trên. Nguồn mua cần đọc đúng mục Subscription hoặc Billing trên Web/PC, Apple Subscriptions hoặc Google Play theo nền tảng thực tế. [Hướng dẫn kiểm tra subscription theo nền tảng](https://www.capcut.com/help/capcut-already-subscribed-message)

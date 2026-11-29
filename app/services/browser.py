@@ -16,6 +16,7 @@ from app.core.security import normalize_email
 from app.core.state_machine import Platform, WorkflowError
 from app.services.native_browser import PROFILE_IN_USE_EXIT, BrowserProcess
 from app.services.profile_lease import ProfileLease
+from tools.background_account_checker import CAPCUT_SETTINGS_URL
 
 
 ACCOUNT_URL = 'https://www.capcut.com/'
@@ -26,7 +27,7 @@ SUBSCRIPTIONS = {
     Platform.GOOGLE: 'https://play.google.com/store/account/subscriptions',
 }
 HELP_URL = 'https://www.capcut.com/help/join-capcut-pro'
-OFFICIAL_PAGES = {ACCOUNT_URL, PUBLIC_PRICING_URL, HELP_URL, *SUBSCRIPTIONS.values()}
+OFFICIAL_PAGES = {ACCOUNT_URL, CAPCUT_SETTINGS_URL, PUBLIC_PRICING_URL, HELP_URL, *SUBSCRIPTIONS.values()}
 ACTIVE = {'OPENING', 'OPEN', 'HIDDEN', 'CLOSING'}
 TERMINAL = {'TIMEOUT', 'CLOSED', 'ERROR', 'CRASHED'}
 

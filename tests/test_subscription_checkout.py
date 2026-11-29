@@ -371,6 +371,37 @@ class SubscriptionCheckoutTests(unittest.TestCase):
                         self.assertEqual((raw['subscription']['state'], raw['subscription']['read_status']), (state, read_status))
                         page.close()
 
+    def test_checkout_requires_full_observed_settings_email_and_matching_uid(self):
+        from tools.background_account_checker import empty_steps, read_capcut_account_ui
+
+        home = 'http://127.0.0.1:12345'
+        account_page = '''<button class="user-avatar">Account</button>
+            <div class="detail-item email">a***e@example.org</div>'''
+        with patch('tools.background_account_checker.CAPCUT_SETTINGS_URL', home + '/settings'), \
+                sync_playwright() as playwright, playwright.chromium.launch(headless=True) as browser:
+            for settings_uid, email_row, expected_status, expected_match in (
+                    ('123456', '', 'NOT_RUN', 'MASKED_EMAIL'),
+                    ('123456', '<dt hidden>Email</dt><dd hidden>alice@example.org</dd>', 'NOT_RUN', 'MASKED_EMAIL'),
+                    ('123456', '<dt>Email</dt><dd>a***e@example.org</dd>', 'NOT_RUN', 'MASKED_EMAIL'),
+                    ('123456', '<dt>Email</dt><dd>alice@example.org</dd>', 'CANDIDATE', 'EXACT'),
+                    ('123456', '<dt>Email</dt><dd>another@example.org</dd>', 'IDENTITY_MISMATCH', None),
+                    ('999999', '<dt>Email</dt><dd>alice@example.org</dd>', 'IDENTITY_MISMATCH', None)):
+                with self.subTest(settings_uid=settings_uid, expected_status=expected_status, row=email_row):
+                    with browser.new_context() as context:
+                        context.route(home + '/account', lambda route: route.fulfill(
+                            body=account_page, content_type='text/html'))
+                        context.route(home + '/settings', lambda route: route.fulfill(
+                            body=f'<p>User ID<br>{settings_uid}</p><dl>{email_row}</dl>', content_type='text/html'))
+                        with patch('tools.background_account_checker.read_capcut_checkout',
+                                   return_value={'status': 'CANDIDATE'}) as checkout:
+                            result = read_capcut_account_ui(context.new_page(), home + '/account',
+                                'alice@example.org', 3000, empty_steps(), inspect_checkout=True, expected_uid='123456')
+                            self.assertEqual(checkout.called, expected_match == 'EXACT')
+                        self.assertEqual(result.get('identity_match_type'), expected_match)
+                        self.assertEqual(result.get('checkout', {}).get('status', result['status']), expected_status)
+                        if expected_status == 'NOT_RUN':
+                            self.assertEqual(result['checkout']['reason'], 'IDENTITY_NOT_VERIFIED_FOR_CHECKOUT')
+
     def test_checkout_http_denial_is_distinct_from_account_security_message(self):
         from tools.background_account_checker import read_capcut_checkout
         html = '''<div class="subscriptionModal-wrapper"><section class="subscriptionProductSection">

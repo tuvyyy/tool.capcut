@@ -86,6 +86,12 @@ class CapCutLiveProviderTests(QtTestCase):
         self.assertEqual(exact.identity_level, 'EXACT')
         self.assertEqual(exact.price_scope, 'UNKNOWN')
         self.assertEqual(exact.promotion, 'UNKNOWN')
+        for unproven in ('', masked_raw['identity']):
+            with self.subTest(observed=unproven), self.assertRaises(VerificationRequired):
+                map_checker_output(account, dict(exact_raw, identity=unproven))
+        with self.assertRaises(VerificationRequired):
+            map_checker_output(SimpleNamespace(email=masked_raw['identity'], capcut_uid=''),
+                               dict(exact_raw, identity=masked_raw['identity']))
 
         # Stable UID mismatch must raise VerificationRequired
         bound_account = SimpleNamespace(email='alpha123@gmail.com', capcut_uid='111111111111')
