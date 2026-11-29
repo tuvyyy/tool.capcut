@@ -20,7 +20,7 @@ class LocalPage(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/slow':
             sleep(2)
-        if self.path in {'/save-session', '/read-session'}:
+        if self.path in {'/save-session', '/confirm-session', '/read-session'}:
             self.server.observed_cookies.append((self.path, self.headers.get('Cookie', '')))
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -28,7 +28,10 @@ class LocalPage(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', 'fixture_session=account51; Max-Age=600; Path=/; HttpOnly')
         self.end_headers()
         try:
-            self.wfile.write(b'<title>AccRe Test</title><p>Local browser fixture</p>')
+            page = b'<title>AccRe Test</title><p>Local browser fixture</p>'
+            if self.path == '/save-session':
+                page += b'<img src="/confirm-session" alt="">'
+            self.wfile.write(page)
         except OSError:
             pass
 
@@ -143,7 +146,7 @@ class BrowserTests(QtTestCase):
                     browser.navigate(accounts[0], save_url)
                     browser.navigate(accounts[1], read_url)
                     self.wait(lambda: set(browser.sessions().values()) == {'OPEN'} and len(browser.sessions()) == 2)
-                    self.wait(lambda: ('/save-session', '') in server.observed_cookies and
+                    self.wait(lambda: ('/confirm-session', 'fixture_session=account51') in server.observed_cookies and
                                       ('/read-session', '') in server.observed_cookies)
                     owned = browser.native[51]
                     browser.focus(51)
